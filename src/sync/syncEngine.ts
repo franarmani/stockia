@@ -109,8 +109,14 @@ class SyncEngine {
   }
 
   public async hasPendingWrites(businessId: string, table: string): Promise<boolean> {
+    // Una operación que el servidor ya rechazó ('failed') no debe congelar la descarga de datos
+    // para siempre: si no, un cambio de precio hecho desde el celular o el stock de una compra
+    // nunca llegarían a esta PC. Las ventas y movimientos de stock fallidos sí siguen protegiendo
+    // el dato local porque todavía hay que enviarlos.
     return (await getPendingOperations()).some((op) =>
-      operationBusinessId(op) === businessId && operationTables(op).includes(table)
+      operationBusinessId(op) === businessId &&
+      operationTables(op).includes(table) &&
+      (op.status !== 'failed' || op.operation_type === 'CREATE_SALE' || op.operation_type === 'UPDATE_STOCK')
     )
   }
 

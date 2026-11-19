@@ -204,6 +204,11 @@ export async function createPurchase(input: {
     throw new Error(error?.message?.includes('ya fue registrado') ? 'Este comprobante ya fue registrado para este proveedor.' : error?.message)
   }
 
+  // Con conexión el servidor ya sumó el stock: se trae el catálogo actualizado a esta PC ya mismo.
+  if (result !== null && input.updateStock) {
+    void syncEngine.pullLatestProducts(input.businessId, { forceRemote: true })
+  }
+
   // Sin conexión, el stock se refleja en este equipo hasta que el servidor procese la compra.
   if (result === null && input.updateStock) {
     const sign = document.document_type === 'credit_note' ? -1 : 1

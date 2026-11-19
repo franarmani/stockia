@@ -1719,6 +1719,11 @@ function PurchaseForm({
               />{" "}
               <span>Ingresar automáticamente al stock los ítems vinculados a catálogo</span>
             </label>
+            {updateStock && items.some((i) => i.description?.trim() && i.unit_cost && !i.product_id) && (
+              <p className="mt-2 text-[11px] text-amber-300">
+                Hay renglones sin producto del catálogo: esos no suman stock. Elegí el producto de la lista que aparece al escribir.
+              </p>
+            )}
           </div>
 
           <div className="text-right p-3 rounded-xl bg-white/[0.02] border border-white/[0.06]">
@@ -1766,7 +1771,16 @@ function PurchaseForm({
               setSaving(true);
               setError("");
               try {
-                const validItems = items.filter((i) => i.description?.trim() && i.unit_cost);
+                // Si escribió el nombre exacto de un producto sin elegirlo de la lista, se vincula solo
+                // para que el stock sí se cargue.
+                const normName = (t: string) => t.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/\s+/g, " ").trim();
+                const validItems = items
+                  .filter((i) => i.description?.trim() && i.unit_cost)
+                  .map((i) => {
+                    if (i.product_id) return i;
+                    const hits = products.filter((p: any) => normName(p.name) === normName(i.description));
+                    return hits.length === 1 ? { ...i, product_id: hits[0].id } : i;
+                  });
                 await onSave({ supplierId, document: doc, items: validItems, updateStock });
               } catch (e: any) {
                 setError(e.message);
