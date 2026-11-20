@@ -825,7 +825,7 @@ class SyncEngine {
 
         if (await this.hasPendingWrites(businessId, 'products')) return getLocalProducts(businessId)
         this.productsLastRefreshedAt.set(businessId, Date.now())
-        const nextFp = fingerprint(mapped)
+        const nextFp = catalogFp(mapped)
         if (!previousFp || nextFp !== previousFp) {
           await saveLocalProducts(mapped, businessId)
           if (notifyIfChanged) this.notifyDataUpdated()
@@ -857,13 +857,18 @@ class SyncEngine {
     if (local.length > 0 && !forceRemote) {
       const last = this.productsLastRefreshedAt.get(businessId) || 0
       if (Date.now() - last > 20_000) {
-        const prevFp = fingerprint(local)
+        const prevFp = catalogFp(local)
         void this.refreshProductsFromServer(businessId, true, prevFp)
       }
       return local
     }
 
-    return this.refreshProductsFromServer(businessId, false)
+    // Descarga forzada (cambio en vivo, tras una compra): si ya hay una en curso, se pidió antes del
+    // cambio y puede traer datos viejos, así que se espera y se vuelve a pedir. Si el resultado difiere
+    // de lo que había, se avisa a las pantallas abiertas para que se redibujen.
+    const inFlight = this.productsRefreshInFlight.get(businessId)
+    if (inFlight) await inFlight.catch(() => {})
+    return this.refreshProductsFromServer(businessId, true, local.length > 0 ? catalogFp(local) : undefined)
   }
 
   private async refreshCustomersFromServer(businessId: string, notifyIfChanged: boolean, previousFp?: string): Promise<LocalCustomer[]> {
@@ -882,7 +887,7 @@ class SyncEngine {
         const customers = data as LocalCustomer[]
         if (await this.hasPendingWrites(businessId, 'customers')) return getLocalCustomers(businessId)
         this.customersLastRefreshedAt.set(businessId, Date.now())
-        const nextFp = fingerprint(customers)
+        const nextFp = catalogFp(customers)
         if (!previousFp || nextFp !== previousFp) {
           await saveLocalCustomers(customers, businessId)
           if (notifyIfChanged) this.notifyDataUpdated()
@@ -910,13 +915,15 @@ class SyncEngine {
     if (local.length > 0 && !forceRemote) {
       const last = this.customersLastRefreshedAt.get(businessId) || 0
       if (Date.now() - last > 20_000) {
-        const prevFp = fingerprint(local)
+        const prevFp = catalogFp(local)
         void this.refreshCustomersFromServer(businessId, true, prevFp)
       }
       return local
     }
 
-    return this.refreshCustomersFromServer(businessId, false)
+    const inFlight = this.customersRefreshInFlight.get(businessId)
+    if (inFlight) await inFlight.catch(() => {})
+    return this.refreshCustomersFromServer(businessId, true, local.length > 0 ? catalogFp(local) : undefined)
   }
 
   /** Descarga genérica local-first para tablas secundarias guardadas en local_rows. */
@@ -1085,3 +1092,12 @@ class SyncEngine {
 }
 
 export const syncEngine = new SyncEngine()
+
+/** Huella estable (sin depender del orden ni de campos internos) para detectar cambios reales en productos/clientes. */
+function catalogFp(list: Array<Record<string, any>>): string {
+  return fingerprint(
+    [...list]
+      .sort((a, b) => String(a.id).localeCompare(String(b.id)))
+      .map((r) => [r.id, r.name, r.stock, r.sale_price, r.purchase_price, r.wholesale_price, r.active, r.balance, r.loyalty_points].map((v) => (v == null ? null : Number.isFinite(Number(v)) && typeof v !== 'boolean' && typeof v !== 'string' ? Number(v) : v)))
+  )
+}
