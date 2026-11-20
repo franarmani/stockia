@@ -117,6 +117,8 @@ class RealtimeManager {
       .subscribe((status) => {
         if (status === 'SUBSCRIBED') {
           console.log(`[CajaGo Realtime] Conectado en vivo para negocio ${businessId}`)
+          // Al (re)conectar se trae lo que pudo perderse mientras el canal estaba caído.
+          this.scheduleProductsPull(businessId)
         } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
           console.warn(`[CajaGo Realtime] Estado canal: ${status}, reconectando en 5s...`)
           setTimeout(() => {

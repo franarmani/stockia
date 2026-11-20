@@ -163,6 +163,17 @@ class SyncEngine {
           void this.pullLatestProducts(this.activeBusinessId, { forceRemote: true })
         }
       }, 30000)
+
+      // Red de seguridad: al volver a la ventana o a la pestaña se trae lo último del servidor,
+      // por si el aviso en vivo no llegó (equipo dormido, conexión intermitente).
+      const refreshOnReturn = () => {
+        if (document.visibilityState === 'hidden' || !isOnline() || !this.activeBusinessId) return
+        const businessId = this.activeBusinessId
+        void this.pullLatestProducts(businessId, { forceRemote: true })
+        void this.pullLatestCustomers(businessId, { forceRemote: true })
+      }
+      document.addEventListener('visibilitychange', refreshOnReturn)
+      window.addEventListener('focus', refreshOnReturn)
     }
 
     if (isOnline()) {
