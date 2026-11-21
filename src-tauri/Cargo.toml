@@ -1,6 +1,6 @@
 [package]
 name = "app"
-version = "1.13.35"
+version = "1.13.36"
 description = "CajaGo desktop"
 authors = ["CajaGo"]
 license = ""
