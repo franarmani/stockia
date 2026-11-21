@@ -48,6 +48,15 @@ async function revalidateInBackground<T>(key: string, cacheKey: string, cachedJs
   inFlightReads.set(key, promise)
 }
 
+/**
+ * Marca como vencidos los datos guardados en este equipo: la próxima lectura los vuelve a pedir al
+ * servidor sin esperar los 20 s de espera. Se usa cuando otro equipo cambió algo (aviso en vivo).
+ */
+export function expireReadCache(): void {
+  lastRevalidatedAt.clear()
+  inFlightReads.clear()
+}
+
 export async function cachedRead<T>(key: string, fetchRemote: () => Promise<T>): Promise<T> {
   await syncEngine.init()
   const cacheKey = `read_cache:${key}`

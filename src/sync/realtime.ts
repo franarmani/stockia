@@ -7,6 +7,7 @@
 import { supabase } from '@/lib/supabase'
 import { syncEngine } from './syncEngine'
 import { isOnline } from './connectivity'
+import { expireReadCache } from './remote'
 
 type RealtimeCallback = (payload: any) => void
 
@@ -55,6 +56,8 @@ class RealtimeManager {
         },
         (payload) => {
           this.saleListeners.forEach((fn) => fn(payload))
+          // Sin esto, las pantallas releían su copia guardada y la venta del otro equipo no aparecía.
+          expireReadCache()
           syncEngine.notifyDataUpdated()
         }
       )
@@ -80,6 +83,8 @@ class RealtimeManager {
           filter: `business_id=eq.${businessId}`,
         },
         () => {
+          expireReadCache()
+          syncEngine.notifyDataUpdated()
           this.scheduleProductsPull(businessId)
         }
       )

@@ -22,6 +22,7 @@ import { checkIsTauriDesktop } from '@/sync/storage'
 import { isOAuthUser } from '@/features/onboarding/registration'
 import { syncEngine } from '@/sync/syncEngine'
 import { realtimeManager } from '@/sync/realtime'
+import { expireReadCache } from '@/sync/remote'
 import { checkConnectivity, isOnline } from '@/sync/connectivity'
 import { saveOfflineSnapshot } from '@/desktop/offlineAuth'
 import {
@@ -251,6 +252,9 @@ export default function App() {
       lastFocusRefresh = Date.now()
       if (isOnline()) {
         syncEngine.pullLatestProducts(businessId, { forceRemote: true }).catch(() => {})
+        // También ventas y demás datos: se vuelven a pedir al servidor y la pantalla se redibuja si cambiaron.
+        expireReadCache()
+        syncEngine.notifyDataUpdated()
       }
     }
     window.addEventListener('focus', handleFocus)
