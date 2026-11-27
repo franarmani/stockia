@@ -41,7 +41,8 @@ export default function PaymentNotificationModal({ onClose, daysLeft }: { onClos
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [onClose])
 
-  const PRECIO = formatPlanPrice(PLANS[plan].price)
+  const customAmount = business?.custom_monthly_amount ? Number(business.custom_monthly_amount) : null
+  const PRECIO = customAmount ? formatPlanPrice(customAmount) : formatPlanPrice(PLANS[plan].price)
   const linkedNames = linked.map(b => b.name).join(', ')
 
   function copyAlias() {
@@ -50,7 +51,8 @@ export default function PaymentNotificationModal({ onClose, daysLeft }: { onClos
   }
 
   function sendWA() {
-    const msg = `Hola! Quisiera activar mi cuenta en CajaGo (plan ${PLANS[plan].name}). Ya realicé el pago de ${PRECIO} al alias ${ALIAS}. Mi email es: ${user?.email ?? ''} — Negocio: ${business?.name ?? ''}. Adjunto el comprobante, gracias!`
+    const noteText = business?.pending_discount_note ? ` (${business.pending_discount_note})` : ''
+    const msg = `Hola! Quisiera activar mi cuenta en CajaGo (plan ${PLANS[plan].name}${noteText}). Ya realicé el pago de ${PRECIO} al alias ${ALIAS}. Mi email es: ${user?.email ?? ''} — Negocio: ${business?.name ?? ''}. Adjunto el comprobante, gracias!`
     window.open(`https://wa.me/${WA_NUMBER}?text=${encodeURIComponent(msg)}`, '_blank')
   }
 
@@ -145,6 +147,11 @@ export default function PaymentNotificationModal({ onClose, daysLeft }: { onClos
               </button>
             )}
           </div>
+          {business?.pending_discount_note && (
+            <p className="mt-2 text-[11px] text-amber-200 bg-amber-950/60 border border-amber-500/30 rounded-lg px-2.5 py-1.5 leading-snug">
+              📋 {business.pending_discount_note}
+            </p>
+          )}
           {linked.length > 0 && (
             <p className="mt-2 text-[11px] text-sky-200 bg-sky-950/60 border border-sky-500/30 rounded-lg px-2.5 py-1 leading-snug">
               🔗 Vinculada con <b className="text-white">{linkedNames}</b> (con este pago se renuevan ambas cuentas juntas).

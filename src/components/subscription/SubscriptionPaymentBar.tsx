@@ -28,7 +28,8 @@ export default function SubscriptionPaymentBar({ onOpenPayment, className }: Sub
 
   const planId = normalizePlan(business?.plan)
   const plan = PLANS[planId]
-  const planPrice = plan?.price || 70000
+  const customAmount = business?.custom_monthly_amount ? Number(business.custom_monthly_amount) : null
+  const planPrice = customAmount || plan?.price || 70000
   const formattedPrice = formatPlanPrice(planPrice)
   const pendingNote = business?.pending_discount_note
 

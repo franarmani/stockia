@@ -31,7 +31,8 @@ export default function TrialExpiredModal() {
     supabase.rpc('get_linked_businesses').then(({ data }) => setLinked((data as unknown as { id: string; name: string }[]) ?? []))
   }, [])
 
-  const PRECIO = formatPlanPrice(PLANS[plan].price)
+  const customAmount = business?.custom_monthly_amount ? Number(business.custom_monthly_amount) : null
+  const PRECIO = customAmount ? formatPlanPrice(customAmount) : formatPlanPrice(PLANS[plan].price)
   const linkedNames = linked.map(b => b.name).join(', ')
 
   function copyAlias() {
@@ -119,6 +120,11 @@ export default function TrialExpiredModal() {
             <Zap className="w-4 h-4 text-blue-400 shrink-0" />
             <p className="text-[13px] font-bold text-blue-400">Plan {PLANS[plan].name}: {PRECIO}/mes</p>
           </div>
+          {business?.pending_discount_note && (
+            <p className="text-[12px] text-amber-200 bg-amber-950/60 border border-amber-500/30 rounded-xl px-3 py-2 leading-relaxed">
+              📋 {business.pending_discount_note}
+            </p>
+          )}
           {linked.length > 0 && (
             <p className="text-[13px] text-blue-300 bg-blue-500/10 border border-blue-500/20 rounded-xl px-3 py-2 leading-relaxed">
               Esta cuenta está vinculada con <b>{linkedNames}</b>. Con este pago se renuevan ambas cuentas, no hace falta pagar desde cada panel.

@@ -2,7 +2,7 @@ import { createClient } from '@supabase/supabase-js'
 import type { Database } from '@/types/database'
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || 'https://mrpenblsmooeqzegtcqp.supabase.co'
-const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || ''
+const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im1ycGVuYmxzbW9vZXF6ZWd0Y3FwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzIwMzAwMjIsImV4cCI6MjA4NzYwNjAyMn0.e4lFTpU2y_umS6vu6cY-hb2Cn6bGkR_ZSgqx9fw7h8I'
 
 import { checkIsTauriDesktop } from '@/sync/storage'
 import { isRemoteWriteRequest, markRemoteWrite } from '@/sync/freshness'

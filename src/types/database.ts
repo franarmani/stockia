@@ -61,6 +61,7 @@ export interface Database {
           referral_code: string | null
           pending_discount_pct: number
           pending_discount_note: string | null
+          custom_monthly_amount: number | null
           basic_mode: boolean
           daily_summary_whatsapp: string | null
           daily_summary_email: string | null
@@ -102,6 +103,7 @@ export interface Database {
           referral_code?: string | null
           pending_discount_pct?: number
           pending_discount_note?: string | null
+          custom_monthly_amount?: number | null
           basic_mode?: boolean
           daily_summary_whatsapp?: string | null
           daily_summary_email?: string | null

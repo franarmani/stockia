@@ -31,6 +31,8 @@ interface BusinessRow {
   trial_ends_at: string | null
   created_at: string
   cuit: string | null
+  custom_monthly_amount?: number | null
+  pending_discount_note?: string | null
 }
 
 interface PaymentRequest {
@@ -203,7 +205,7 @@ export default function AdminPage() {
     setLoading(true)
     const { data, error } = await supabase
       .from('businesses')
-      .select('id, name, email, phone, plan, subscription_status, trial_ends_at, created_at, cuit')
+      .select('id, name, email, phone, plan, subscription_status, trial_ends_at, created_at, cuit, custom_monthly_amount, pending_discount_note')
       .order('created_at', { ascending: false })
 
     if (error) {
@@ -622,6 +624,16 @@ export default function AdminPage() {
                         <td className="px-4 py-3">
                           <p className="text-sm font-semibold text-white">{b.name}</p>
                           {b.cuit && <p className="text-[11px] text-white/30">CUIT: {b.cuit}</p>}
+                          {b.custom_monthly_amount && (
+                            <span className="inline-block mt-0.5 text-[10px] font-bold text-amber-300 bg-amber-500/15 border border-amber-500/25 px-1.5 py-0.5 rounded">
+                              Abono esp: ${Number(b.custom_monthly_amount).toLocaleString('es-AR')}
+                            </span>
+                          )}
+                          {b.pending_discount_note && (
+                            <p className="text-[10px] text-amber-200/80 italic mt-0.5 max-w-xs truncate" title={b.pending_discount_note}>
+                              {b.pending_discount_note}
+                            </p>
+                          )}
                         </td>
                         <td className="px-4 py-3">
                           <p className="text-xs text-white/60">{b.email}</p>

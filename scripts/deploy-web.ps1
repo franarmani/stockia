@@ -45,7 +45,7 @@ try {
   $deployUrl = $match.Value
   # Los dominios se asignaron con alias: hay que moverlos a cada publicación nueva.
   foreach ($domain in @('cajago.net', 'www.cajago.net', 'cajago.vercel.app')) {
-    npx vercel alias set $deployUrl $domain
+    npx vercel alias set $deployUrl $domain --scope frantomarma-8737s-projects
     if ($LASTEXITCODE -ne 0) { throw "No se pudo apuntar $domain a la publicación nueva." }
   }
   Write-Output "Web publicada: https://cajago.net ($deployUrl)"

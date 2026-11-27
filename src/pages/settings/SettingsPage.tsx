@@ -346,7 +346,7 @@ export default function SettingsPage() {
     setSaving(true)
     try {
       const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/auth/v1/signup`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json', 'apikey': import.meta.env.VITE_SUPABASE_ANON_KEY },
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'apikey': import.meta.env.VITE_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im1ycGVuYmxzbW9vZXF6ZWd0Y3FwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzIwMzAwMjIsImV4cCI6MjA4NzYwNjAyMn0.e4lFTpU2y_umS6vu6cY-hb2Cn6bGkR_ZSgqx9fw7h8I' },
         body: JSON.stringify({ email: userForm.email, password: userForm.password }),
       })
       const data = await res.json()
@@ -521,7 +521,7 @@ export default function SettingsPage() {
                   </div>
                 )}
 
-                {business?.pending_discount_pct ? (
+                {(business?.pending_discount_pct || business?.pending_discount_note) ? (
                   <div className="mt-4 flex items-center gap-2 rounded-lg bg-amber-500/10 px-3 py-2">
                     <Gift className="h-4 w-4 shrink-0 text-amber-400" />
                     <p className="text-[13px] text-amber-200">{business.pending_discount_note || `Tenés ${business.pending_discount_pct}% de descuento pendiente`}</p>
