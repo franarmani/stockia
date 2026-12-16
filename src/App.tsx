@@ -34,6 +34,7 @@ import { toast } from 'sonner'
 import packageJson from '../package.json'
 
 // ── VERSIONING ──
+import WhatsNew from '@/features/whatsnew/WhatsNew'
 const APP_VERSION = packageJson.version
 const DESKTOP_SPLASH_MIN_MS = 1600
 
@@ -609,6 +610,7 @@ export default function App() {
           v{APP_VERSION}
         </div>
       )}
+      {checkIsTauriDesktop() && <WhatsNew />}
       <SupportWhatsAppButton />
       <UpdateModal />
       <MusicDownloadPrompt />

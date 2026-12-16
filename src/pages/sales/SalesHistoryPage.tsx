@@ -41,6 +41,9 @@ const PAYMENT_ICONS: Record<string, typeof Banknote> = {
 
 const PAGE_SIZE = 30
 
+// Código interno de idempotencia que agrega la sincronización; no es para el usuario.
+const cleanNote = (n?: string | null) => (n || '').replace(/\s*\[offline:[^\]]*\]/g, '').trim()
+
 export default function SalesHistoryPage() {
   const { profile } = useAuthStore()
   const { business } = useBusinessStore()
@@ -665,7 +668,7 @@ export default function SalesHistoryPage() {
                       {new Date(sale.created_at).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })}
                     </span>
                     {sale.customer && <span>• <strong className="text-foreground font-medium">{sale.customer.name}</strong></span>}
-                    {sale.note && <span>• {sale.note}</span>}
+                    {cleanNote(sale.note) && <span>• {cleanNote(sale.note)}</span>}
                     {sale.seller && <span>• {sale.seller.name}</span>}
                   </div>
                 </div>
@@ -730,10 +733,10 @@ export default function SalesHistoryPage() {
               </div>
             )}
 
-            {selectedSale.note && (
+            {cleanNote(selectedSale.note) && (
               <div className="bg-white/[0.03] border border-white/[0.08] rounded-xl p-3 text-xs sm:text-sm text-white/80">
                 <span className="text-white/40">Nota:</span>{' '}
-                <span className="font-medium text-white">{selectedSale.note}</span>
+                <span className="font-medium text-white">{cleanNote(selectedSale.note)}</span>
               </div>
             )}
 

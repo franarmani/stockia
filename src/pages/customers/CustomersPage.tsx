@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useMemo, useRef } from 'react'
 import { supabase } from '@/lib/supabase'
 import { syncEngine } from '@/sync/syncEngine'
 import { getLocalCustomers } from '@/sync/storage'
@@ -8,6 +8,8 @@ import { usePlan } from '@/hooks/usePlan'
 import { creditScore, GRADE_STYLES, type ChargeLite } from '@/features/customers/creditScore'
 import { useAuthStore } from '@/stores/authStore'
 import { useBusinessStore } from '@/stores/businessStore'
+import { findDuplicateGroups, suggestKeep } from '@/features/customers/duplicates'
+import { expireReadCache } from '@/sync/remote'
 import { downloadStatementExcel, downloadStatementPdf, loadStatement } from '@/features/customers/accountStatement'
 import {
   buildCustomerLedger,
@@ -83,6 +85,11 @@ export default function CustomersPage() {
   // Cargos de cuenta corriente del último año, para calificar a cada cliente (Premium).
   const [chargesByCustomer, setChargesByCustomer] = useState<Map<string, ChargeLite[]>>(new Map())
   const [loading, setLoading] = useState(true)
+  const [showMerge, setShowMerge] = useState(false)
+  const [mergeKeep, setMergeKeep] = useState<Record<number, string>>({})
+  const [merging, setMerging] = useState(false)
+  const listFp = useRef('')
+  const chargesFp = useRef('')
   const [search, setSearch] = useState('')
   const [onlyWithDebt, setOnlyWithDebt] = useState(false)
   const [showModal, setShowModal] = useState(false)
@@ -114,13 +121,20 @@ export default function CustomersPage() {
     try {
       await syncEngine.init()
       const sortByName = (list: Customer[]) => [...list].sort((a, b) => a.name.localeCompare(b.name, 'es'))
+      // Evita redibujar la lista cuando una recarga en segundo plano trae lo mismo.
+      const apply = (list: Customer[]) => {
+        const fp = JSON.stringify(list.map((c: any) => [c.id, c.name, c.balance, c.credit_limit, c.phone, c.doc_nro, c.is_wholesale]))
+        if (fp === listFp.current) return
+        listFp.current = fp
+        setCustomers(sortByName(list))
+      }
       const local = await getLocalCustomers(profile!.business_id)
       if (local.length > 0) {
-        setCustomers(sortByName(local as Customer[]))
+        apply(local as Customer[])
         setLoading(false)
       }
       const fresh = await syncEngine.pullLatestCustomers(profile!.business_id)
-      setCustomers(sortByName(fresh as Customer[]))
+      apply(fresh as Customer[])
       if (isPremium) loadCharges()
     } catch (error) {
       console.error('[Customers] Error loading customers:', error)
@@ -146,7 +160,36 @@ export default function CustomersPage() {
       list.push({ amount: Number(row.amount) || 0, created_at: row.created_at })
       map.set(row.customer_id, list)
     }
+    const fp = JSON.stringify(((data as any[]) ?? []).map((r) => [r.customer_id, r.amount, r.created_at]))
+    if (fp === chargesFp.current) return
+    chargesFp.current = fp
     setChargesByCustomer(map)
+  }
+
+  const dupGroups = useMemo(() => findDuplicateGroups(customers as any[]) as Customer[][], [customers])
+
+  async function mergeGroup(gi: number) {
+    const group = dupGroups[gi]
+    const keepId = mergeKeep[gi] || suggestKeep(group as any).id
+    if (!isOnline()) { toast.error('Para unir clientes necesitás conexión'); return }
+    if (!confirm(`Se unirán ${group.length} clientes en uno solo. Las ventas, cobros y deuda pasan al cliente que conservás y los demás se eliminan. No se puede deshacer. ¿Continuar?`)) return
+    setMerging(true)
+    try {
+      const { error } = await (supabase as any).rpc('merge_customers', {
+        p_business_id: profile!.business_id,
+        p_keep_id: keepId,
+        p_merge_ids: group.map((c) => c.id),
+      })
+      if (error) throw error
+      toast.success('Clientes unidos')
+      expireReadCache()
+      await syncEngine.pullLatestCustomers(profile!.business_id, { forceRemote: true })
+      await fetchCustomers()
+    } catch (e: any) {
+      toast.error(e?.message || 'No se pudo unir los clientes')
+    } finally {
+      setMerging(false)
+    }
   }
 
   function openCreate() {
@@ -392,6 +435,35 @@ export default function CustomersPage() {
           Nuevo cliente
         </Button>
       </div>
+
+      {dupGroups.length > 0 && (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm">
+          <span className="text-amber-200">Hay {dupGroups.length} {dupGroups.length === 1 ? 'cliente repetido' : 'clientes repetidos'} (mismo nombre o documento).</span>
+          <Button size="sm" onClick={() => { setMergeKeep({}); setShowMerge(true) }}>Revisar y unir</Button>
+        </div>
+      )}
+
+      <Modal open={showMerge} onClose={() => setShowMerge(false)} title="Unir clientes repetidos">
+        <div className="space-y-4 max-h-[60vh] overflow-y-auto">
+          {dupGroups.length === 0 && <p className="text-sm text-muted-foreground">No quedan clientes repetidos.</p>}
+          {dupGroups.map((group, gi) => {
+            const keepId = mergeKeep[gi] || suggestKeep(group as any).id
+            return (
+              <div key={group.map((c) => c.id).join('-')} className="rounded-xl border border-border p-3 space-y-2">
+                <p className="text-xs text-muted-foreground">Elegí cuál conservar:</p>
+                {group.map((c: any) => (
+                  <label key={c.id} className="flex items-center gap-2 text-sm cursor-pointer">
+                    <input type="radio" name={`keep-${gi}`} checked={keepId === c.id} onChange={() => setMergeKeep((m) => ({ ...m, [gi]: c.id }))} />
+                    <span className="font-medium">{c.name}</span>
+                    <span className="text-xs text-muted-foreground">{c.doc_nro ? `Doc ${c.doc_nro}` : 'sin documento'} · saldo {formatCurrency(Number(c.balance) || 0)}</span>
+                  </label>
+                ))}
+                <Button size="sm" disabled={merging} onClick={() => mergeGroup(gi)}>Unir en uno solo</Button>
+              </div>
+            )
+          })}
+        </div>
+      </Modal>
 
       <div className="flex flex-col sm:flex-row gap-2.5">
         <div className="flex-1">
