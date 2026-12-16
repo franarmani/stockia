@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import { supabase } from '@/lib/supabase'
 import { syncEngine } from '@/sync/syncEngine'
 import { getLocalCustomers } from '@/sync/storage'
@@ -9,6 +9,15 @@ import { creditScore, GRADE_STYLES, type ChargeLite } from '@/features/customers
 import { useAuthStore } from '@/stores/authStore'
 import { useBusinessStore } from '@/stores/businessStore'
 import { downloadStatementExcel, downloadStatementPdf, loadStatement } from '@/features/customers/accountStatement'
+import {
+  buildCustomerLedger,
+  computeCreditSaleAllocations,
+  formatSaleItemsSummary,
+  normalizeSearchText,
+  type CreditSaleAllocation,
+  type CustomerPaymentRecord,
+  type CustomerSaleWithItems,
+} from '@/features/customers/accountLedger'
 import { formatCurrency, formatDateTime } from '@/lib/utils'
 import { toast } from 'sonner'
 import Button from '@/components/ui/Button'
@@ -20,7 +29,7 @@ import LoadingSpinner from '@/components/ui/LoadingSpinner'
 import { SkeletonTable } from '@/components/ui/Skeleton'
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@/components/ui/Table'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/Card'
-import type { Customer, Sale } from '@/types/database'
+import type { Customer } from '@/types/database'
 import { IVA_CONDITIONS, DOC_TIPOS } from '@/types/database'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
@@ -37,7 +46,21 @@ import {
   Mail,
   MapPin,
   FileText,
+  CheckCircle2,
+  Clock,
+  AlertCircle,
+  ArrowDownLeft,
+  ArrowUpRight,
 } from 'lucide-react'
+
+const PAYMENT_METHOD_LABELS: Record<string, string> = {
+  cash: 'Efectivo',
+  debit: 'Débito',
+  credit: 'Crédito',
+  transfer: 'Transferencia',
+  account: 'Cta. Cte.',
+  card: 'Tarjeta',
+}
 
 const customerSchema = z.object({
   name: z.string().min(1, 'Nombre requerido'),
@@ -61,15 +84,20 @@ export default function CustomersPage() {
   const [chargesByCustomer, setChargesByCustomer] = useState<Map<string, ChargeLite[]>>(new Map())
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
+  const [onlyWithDebt, setOnlyWithDebt] = useState(false)
   const [showModal, setShowModal] = useState(false)
   const [showHistoryModal, setShowHistoryModal] = useState(false)
+  const [historyLoading, setHistoryLoading] = useState(false)
+  const [historyTab, setHistoryTab] = useState<'credit' | 'ledger' | 'all'>('credit')
+  const [creditStatusFilter, setCreditStatusFilter] = useState<'all' | 'pending' | 'paid'>('all')
   const [showPaymentModal, setShowPaymentModal] = useState(false)
+  const [settlingAllocation, setSettlingAllocation] = useState<CreditSaleAllocation | null>(null)
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null)
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null)
-  const [customerSales, setCustomerSales] = useState<Sale[]>([])
+  const [customerSales, setCustomerSales] = useState<CustomerSaleWithItems[]>([])
   const [paymentAmount, setPaymentAmount] = useState('')
   const [paymentDescription, setPaymentDescription] = useState('')
-  const [customerPayments, setCustomerPayments] = useState<{ id: string; amount: number; description: string; created_at: string }[]>([])
+  const [customerPayments, setCustomerPayments] = useState<CustomerPaymentRecord[]>([])
 
   const { register, handleSubmit, reset, setValue, formState: { errors } } = useForm<CustomerForm>({
     resolver: zodResolver(customerSchema),
@@ -141,24 +169,44 @@ export default function CustomersPage() {
     setShowModal(true)
   }
 
-  async function viewHistory(customer: Customer) {
+  async function viewHistory(customer: Customer, keepTab = false) {
     if (!isOnline()) {
       toast.info('El historial del cliente se consulta en el servidor. Disponible al volver la conexión.')
       return
     }
     setSelectedCustomer(customer)
-    const [salesRes, paymentsRes] = await Promise.all([
-      supabase.from('sales').select('*').eq('business_id', profile!.business_id).eq('customer_id', customer.id).order('created_at', { ascending: false }).limit(20),
-      supabase.from('customer_payments').select('*').eq('customer_id', customer.id).order('created_at', { ascending: false }).limit(20),
-    ])
-    setCustomerSales(salesRes.data || [])
-    setCustomerPayments((paymentsRes.data || []).map(payment => ({
-      id: payment.id,
-      amount: payment.amount,
-      description: payment.notes || '',
-      created_at: payment.created_at,
-    })))
+    if (!keepTab) {
+      setHistoryTab('credit')
+      setCreditStatusFilter('all')
+    }
     setShowHistoryModal(true)
+    setHistoryLoading(true)
+    try {
+      const [salesRes, paymentsRes] = await Promise.all([
+        supabase
+          .from('sales')
+          .select('*, sale_items(*, product:products(id, name, code))')
+          .eq('business_id', profile!.business_id)
+          .eq('customer_id', customer.id)
+          .order('created_at', { ascending: false })
+          .limit(200),
+        supabase
+          .from('customer_payments')
+          .select('*')
+          .eq('customer_id', customer.id)
+          .order('created_at', { ascending: false })
+          .limit(200),
+      ])
+      setCustomerSales((salesRes.data as unknown as CustomerSaleWithItems[]) || [])
+      setCustomerPayments((paymentsRes.data || []).map(payment => ({
+        id: payment.id,
+        amount: Number(payment.amount) || 0,
+        description: payment.notes || '',
+        created_at: payment.created_at,
+      })))
+    } finally {
+      setHistoryLoading(false)
+    }
   }
 
   async function exportStatement(format: 'pdf' | 'excel') {
@@ -174,10 +222,21 @@ export default function CustomersPage() {
     }
   }
 
-  function openPayment(customer: Customer) {
+  function openPayment(customer: Customer, allocation?: CreditSaleAllocation) {
     setSelectedCustomer(customer)
-    setPaymentAmount('')
-    setPaymentDescription('')
+    if (allocation) {
+      setSettlingAllocation(allocation)
+      setPaymentAmount(String(allocation.remainingAmount))
+      const shortDate = new Date(allocation.sale.created_at).toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' })
+      const summary = allocation.itemsSummary.length > 60
+        ? `${allocation.itemsSummary.slice(0, 60)}...`
+        : allocation.itemsSummary
+      setPaymentDescription(`Cancelación: ${summary} (${shortDate})`)
+    } else {
+      setSettlingAllocation(null)
+      setPaymentAmount('')
+      setPaymentDescription('')
+    }
     setShowPaymentModal(true)
   }
 
@@ -189,13 +248,18 @@ export default function CustomersPage() {
       return
     }
 
+    const baseNote = paymentDescription.trim() || 'Pago de deuda'
+    const finalNote = settlingAllocation
+      ? `${baseNote} [ref:${settlingAllocation.sale.id.slice(0, 8)}]`
+      : baseNote
+
     try {
       await syncEngine.recordCustomerPayment(
         profile!.business_id,
         profile!.id,
         { id: selectedCustomer.id, balance: Number(selectedCustomer.balance) || 0 },
         amount,
-        paymentDescription || 'Pago de deuda'
+        finalNote
       )
     } catch (error) {
       console.error('[Customers] payment failed:', error)
@@ -203,8 +267,28 @@ export default function CustomersPage() {
       return
     }
 
-    toast.success(withSyncNote(`Pago de ${formatCurrency(amount)} registrado`))
+    const updatedBalance = Math.max(0, Math.round(((Number(selectedCustomer.balance) || 0) - amount) * 100) / 100)
+    const updatedCustomer = { ...selectedCustomer, balance: updatedBalance }
+    setSelectedCustomer(updatedCustomer)
+
+    // Actualización optimista inmediata del historial abierto para que el estado pase a Pagado/Parcial al instante
+    if (showHistoryModal) {
+      setCustomerPayments((prev) => [
+        {
+          id: `local-${Date.now()}`,
+          amount,
+          description: finalNote,
+          created_at: new Date().toISOString(),
+        },
+        ...prev,
+      ])
+    }
+
+    toast.success(withSyncNote(settlingAllocation
+      ? `Contrapartida de ${formatCurrency(amount)} registrada`
+      : `Pago de ${formatCurrency(amount)} registrado`))
     setShowPaymentModal(false)
+    setSettlingAllocation(null)
     fetchCustomers()
   }
 
@@ -262,12 +346,39 @@ export default function CustomersPage() {
     fetchCustomers()
   }
 
-  const filtered = customers.filter((c) =>
-    c.name.toLowerCase().includes(search.toLowerCase()) ||
-    (c.phone && c.phone.includes(search)) ||
-    (c.email && c.email.toLowerCase().includes(search.toLowerCase())) ||
-    ((c as any).doc_nro && (c as any).doc_nro.includes(search))
+  const creditAllocations = useMemo(
+    () => computeCreditSaleAllocations(customerSales, customerPayments),
+    [customerSales, customerPayments]
   )
+
+  const ledgerEntries = useMemo(
+    () => buildCustomerLedger(customerSales, customerPayments),
+    [customerSales, customerPayments]
+  )
+
+  const filteredAllocations = useMemo(() => {
+    if (creditStatusFilter === 'pending') return creditAllocations.filter((a) => a.status !== 'paid')
+    if (creditStatusFilter === 'paid') return creditAllocations.filter((a) => a.status === 'paid')
+    return creditAllocations
+  }, [creditAllocations, creditStatusFilter])
+
+  const pendingCreditCount = creditAllocations.filter((a) => a.status !== 'paid').length
+  const totalCreditCharged = creditAllocations.reduce((s, a) => s + a.total, 0)
+  const totalCreditPaid = customerPayments.reduce((s, p) => s + (Number(p.amount) || 0), 0)
+
+  const customersWithDebtCount = customers.filter((c) => Number(c.balance) > 0).length
+
+  const filtered = customers.filter((c) => {
+    if (onlyWithDebt && !(Number(c.balance) > 0)) return false
+    const q = normalizeSearchText(search)
+    if (!q) return true
+    return (
+      normalizeSearchText(c.name).includes(q) ||
+      (c.phone && c.phone.includes(search)) ||
+      (c.email && normalizeSearchText(c.email).includes(q)) ||
+      ((c as any).doc_nro && String((c as any).doc_nro).includes(search))
+    )
+  })
 
   return (
     <div className="space-y-6 animate-fade-in">
@@ -282,12 +393,40 @@ export default function CustomersPage() {
         </Button>
       </div>
 
-      <Input
-        placeholder="Buscar por nombre, teléfono o email..."
-        icon={<Search className="w-4 h-4" />}
-        value={search}
-        onChange={(e) => setSearch(e.target.value)}
-      />
+      <div className="flex flex-col sm:flex-row gap-2.5">
+        <div className="flex-1">
+          <Input
+            placeholder="Buscar por nombre, teléfono, documento o email..."
+            icon={<Search className="w-4 h-4" />}
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </div>
+        <div className="flex bg-surface border border-border rounded-xl p-1 gap-1 shrink-0 self-start">
+          <button
+            type="button"
+            onClick={() => setOnlyWithDebt(false)}
+            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+              !onlyWithDebt
+                ? 'bg-primary text-white shadow-sm'
+                : 'text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            Todos ({customers.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setOnlyWithDebt(true)}
+            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+              onlyWithDebt
+                ? 'bg-rose-600 text-white shadow-sm'
+                : 'text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            Con deuda ({customersWithDebtCount})
+          </button>
+        </div>
+      </div>
 
       {loading ? (
         <SkeletonTable rows={6} />
@@ -457,82 +596,335 @@ export default function CustomersPage() {
         </form>
       </Modal>
 
-      {/* History Modal */}
-      <Modal open={showHistoryModal} onClose={() => setShowHistoryModal(false)} title={`Historial - ${selectedCustomer?.name}`} size="lg">
+      {/* History / Cuenta Corriente Modal */}
+      <Modal
+        open={showHistoryModal}
+        onClose={() => setShowHistoryModal(false)}
+        title={`Cuenta corriente · ${selectedCustomer?.name ?? ''}`}
+        size="lg"
+      >
         <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            <span className="text-xs text-white/40 mr-auto">Estado de cuenta corriente</span>
-            <Button variant="outline" size="sm" onClick={() => exportStatement('pdf')}>Descargar PDF</Button>
-            <Button variant="outline" size="sm" onClick={() => exportStatement('excel')}>Descargar Excel</Button>
+          {/* Resumen KPIs + acciones rápidas */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div className={`rounded-xl p-3 border ${
+              (selectedCustomer?.balance ?? 0) > 0
+                ? 'bg-rose-500/10 border-rose-500/30'
+                : 'bg-emerald-500/10 border-emerald-500/30'
+            }`}>
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                Saldo pendiente
+              </p>
+              <p className={`text-lg font-extrabold font-mono mt-0.5 ${
+                (selectedCustomer?.balance ?? 0) > 0 ? 'text-rose-400' : 'text-emerald-400'
+              }`}>
+                {(selectedCustomer?.balance ?? 0) > 0
+                  ? formatCurrency(selectedCustomer!.balance)
+                  : 'Al día ($0)'}
+              </p>
+            </div>
+            <div className="rounded-xl p-3 border border-white/10 bg-white/[0.03]">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                Compras a cuenta
+              </p>
+              <p className="text-lg font-bold font-mono text-foreground mt-0.5">
+                {formatCurrency(totalCreditCharged)}
+              </p>
+            </div>
+            <div className="rounded-xl p-3 border border-white/10 bg-white/[0.03]">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                Total pagado
+              </p>
+              <p className="text-lg font-bold font-mono text-emerald-400 mt-0.5">
+                {formatCurrency(totalCreditPaid)}
+              </p>
+            </div>
           </div>
-          {selectedCustomer && selectedCustomer.balance > 0 && (
-            <div className="bg-red-50 border border-red-200 rounded-xl p-3 text-center">
-              <p className="text-[11px] text-red-500">Deuda pendiente</p>
-              <p className="text-lg font-bold text-red-600">{formatCurrency(selectedCustomer.balance)}</p>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {selectedCustomer && (
+                <Button
+                  size="sm"
+                  onClick={() => openPayment(selectedCustomer)}
+                  className="bg-emerald-600 hover:bg-emerald-500 text-white"
+                >
+                  <DollarSign className="w-3.5 h-3.5" />
+                  Registrar pago / entrega
+                </Button>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5">
+              <Button variant="outline" size="sm" onClick={() => exportStatement('pdf')}>PDF</Button>
+              <Button variant="outline" size="sm" onClick={() => exportStatement('excel')}>Excel</Button>
+            </div>
+          </div>
+
+          {/* Pestañas */}
+          <div className="flex bg-white/[0.04] border border-white/10 rounded-xl p-1 gap-1">
+            <button
+              type="button"
+              onClick={() => setHistoryTab('credit')}
+              className={`flex-1 py-1.5 px-2.5 rounded-lg text-xs font-bold transition-all ${
+                historyTab === 'credit'
+                  ? 'bg-primary text-white shadow-sm'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              Cta. Cte. {pendingCreditCount > 0 ? `(${pendingCreditCount} pend.)` : `(${creditAllocations.length})`}
+            </button>
+            <button
+              type="button"
+              onClick={() => setHistoryTab('ledger')}
+              className={`flex-1 py-1.5 px-2.5 rounded-lg text-xs font-bold transition-all ${
+                historyTab === 'ledger'
+                  ? 'bg-primary text-white shadow-sm'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              Debe / Haber ({ledgerEntries.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setHistoryTab('all')}
+              className={`flex-1 py-1.5 px-2.5 rounded-lg text-xs font-bold transition-all ${
+                historyTab === 'all'
+                  ? 'bg-primary text-white shadow-sm'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              Todas las compras ({customerSales.length})
+            </button>
+          </div>
+
+          {historyLoading ? (
+            <div className="py-10 flex justify-center">
+              <LoadingSpinner />
+            </div>
+          ) : historyTab === 'credit' ? (
+            <div className="space-y-3">
+              {/* Filtro Pendientes / Pagadas */}
+              {creditAllocations.length > 0 && (
+                <div className="flex items-center gap-1.5 text-xs">
+                  {([
+                    { id: 'all', label: `Todas (${creditAllocations.length})` },
+                    { id: 'pending', label: `Pendientes (${pendingCreditCount})` },
+                    { id: 'paid', label: `Pagadas (${creditAllocations.length - pendingCreditCount})` },
+                  ] as const).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setCreditStatusFilter(f.id)}
+                      className={`px-2.5 py-1 rounded-lg font-semibold border transition-colors ${
+                        creditStatusFilter === f.id
+                          ? 'bg-white/10 border-white/25 text-white'
+                          : 'bg-transparent border-white/10 text-muted-foreground hover:text-white'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {filteredAllocations.length === 0 ? (
+                <p className="text-sm text-muted-foreground text-center py-8">
+                  {creditAllocations.length === 0
+                    ? 'Este cliente no tiene compras en cuenta corriente.'
+                    : 'No hay compras en esta categoría.'}
+                </p>
+              ) : (
+                <div className="space-y-2 max-h-[45vh] overflow-y-auto pr-1">
+                  {filteredAllocations.map((alloc) => (
+                    <div
+                      key={alloc.sale.id}
+                      className={`rounded-xl border p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
+                        alloc.status === 'paid'
+                          ? 'bg-emerald-500/[0.04] border-emerald-500/20'
+                          : alloc.status === 'partial'
+                          ? 'bg-amber-500/[0.06] border-amber-500/30'
+                          : 'bg-white/[0.03] border-white/10'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          {alloc.status === 'paid' ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                              <CheckCircle2 className="w-3 h-3" /> Pagado
+                            </span>
+                          ) : alloc.status === 'partial' ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                              <Clock className="w-3 h-3" /> Parcial
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-rose-500/15 text-rose-300 border border-rose-500/30">
+                              <AlertCircle className="w-3 h-3" /> Pendiente
+                            </span>
+                          )}
+                          <span className="text-[11px] text-muted-foreground">
+                            {formatDateTime(alloc.sale.created_at)}
+                          </span>
+                        </div>
+                        <p className={`text-sm font-semibold ${alloc.status === 'paid' ? 'text-white/60 line-through' : 'text-white'}`}>
+                          {alloc.itemsSummary}
+                        </p>
+                        {alloc.sale.note && (
+                          <p className="text-[11px] text-muted-foreground">Nota: {alloc.sale.note}</p>
+                        )}
+                        {alloc.status === 'partial' && (
+                          <p className="text-[11px] text-amber-300 font-medium">
+                            Pagado: {formatCurrency(alloc.paidAmount)} · Falta: <strong>{formatCurrency(alloc.remainingAmount)}</strong>
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
+                        <div className="text-right">
+                          <p className={`text-sm font-extrabold font-mono ${alloc.status === 'paid' ? 'text-emerald-400' : 'text-white'}`}>
+                            {formatCurrency(alloc.total)}
+                          </p>
+                          {alloc.status !== 'paid' && alloc.paidAmount > 0 && (
+                            <p className="text-[10px] text-rose-300 font-mono">
+                              Resta {formatCurrency(alloc.remainingAmount)}
+                            </p>
+                          )}
+                        </div>
+                        {alloc.status !== 'paid' && selectedCustomer && (
+                          <Button
+                            size="sm"
+                            onClick={() => openPayment(selectedCustomer, alloc)}
+                            className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs h-8 px-3"
+                            title="Registrar contrapartida para cancelar esta compra"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            Saldar
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : historyTab === 'ledger' ? (
+            <div className="max-h-[45vh] overflow-y-auto">
+              {ledgerEntries.length === 0 ? (
+                <p className="text-sm text-muted-foreground text-center py-8">Sin movimientos en cuenta corriente</p>
+              ) : (
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Fecha</TableHead>
+                      <TableHead>Detalle / Contrapartida</TableHead>
+                      <TableHead className="text-right">Cargo</TableHead>
+                      <TableHead className="text-right">Pago</TableHead>
+                      <TableHead className="text-right">Saldo</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {ledgerEntries.map((entry) => (
+                      <TableRow key={entry.id}>
+                        <TableCell className="text-xs whitespace-nowrap">{formatDateTime(entry.date)}</TableCell>
+                        <TableCell className="text-xs max-w-[240px]">
+                          <div className="flex items-center gap-1.5">
+                            {entry.type === 'charge' ? (
+                              <ArrowUpRight className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                            ) : (
+                              <ArrowDownLeft className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                            )}
+                            <span className="truncate" title={entry.concept}>{entry.concept}</span>
+                          </div>
+                        </TableCell>
+                        <TableCell className="text-right font-mono text-xs text-rose-400">
+                          {entry.charge > 0 ? formatCurrency(entry.charge) : '—'}
+                        </TableCell>
+                        <TableCell className="text-right font-mono text-xs font-semibold text-emerald-400">
+                          {entry.payment > 0 ? `-${formatCurrency(entry.payment)}` : '—'}
+                        </TableCell>
+                        <TableCell className="text-right font-mono text-xs font-bold">
+                          {formatCurrency(entry.balance)}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              )}
+            </div>
+          ) : (
+            <div className="max-h-[45vh] overflow-y-auto">
+              {customerSales.length === 0 ? (
+                <p className="text-sm text-muted-foreground text-center py-8">No hay compras registradas</p>
+              ) : (
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Fecha</TableHead>
+                      <TableHead>Productos</TableHead>
+                      <TableHead>Pago</TableHead>
+                      <TableHead className="text-right">Total</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {customerSales.map((sale) => (
+                      <TableRow key={sale.id} className={sale.voided ? 'opacity-40' : ''}>
+                        <TableCell className="text-xs whitespace-nowrap">{formatDateTime(sale.created_at)}</TableCell>
+                        <TableCell className="text-xs max-w-[240px]">
+                          <span className="block truncate" title={formatSaleItemsSummary(sale)}>
+                            {formatSaleItemsSummary(sale)}
+                          </span>
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant="outline">{PAYMENT_METHOD_LABELS[sale.payment_method] || sale.payment_method}</Badge>
+                        </TableCell>
+                        <TableCell className={`text-right font-semibold font-mono ${sale.voided ? 'line-through text-rose-400' : ''}`}>
+                          {formatCurrency(sale.total)}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              )}
             </div>
           )}
-
-          {customerPayments.length > 0 && (
-            <div>
-              <h3 className="text-sm font-semibold text-foreground mb-2">Pagos registrados</h3>
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Fecha</TableHead>
-                    <TableHead>Descripción</TableHead>
-                    <TableHead>Monto</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {customerPayments.map((p) => (
-                    <TableRow key={p.id}>
-                      <TableCell>{formatDateTime(p.created_at)}</TableCell>
-                      <TableCell className="text-muted-foreground text-sm">{p.description}</TableCell>
-                      <TableCell className="font-semibold text-green-600">+{formatCurrency(p.amount)}</TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
-          )}
-
-          <div>
-            <h3 className="text-sm font-semibold text-foreground mb-2">Compras</h3>
-            {customerSales.length === 0 ? (
-              <p className="text-sm text-muted-foreground text-center py-4">No hay compras registradas</p>
-            ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Fecha</TableHead>
-                    <TableHead>Pago</TableHead>
-                    <TableHead>Total</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {customerSales.map((sale) => (
-                    <TableRow key={sale.id}>
-                      <TableCell>{formatDateTime(sale.created_at)}</TableCell>
-                      <TableCell><Badge variant="outline">{sale.payment_method}</Badge></TableCell>
-                      <TableCell className="font-semibold">{formatCurrency(sale.total)}</TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            )}
-          </div>
         </div>
       </Modal>
 
-      {/* Payment Modal */}
-      <Modal open={showPaymentModal} onClose={() => setShowPaymentModal(false)} title="Registrar pago" size="sm">
+      {/* Payment / Contrapartida Modal */}
+      <Modal
+        open={showPaymentModal}
+        onClose={() => { setShowPaymentModal(false); setSettlingAllocation(null) }}
+        title={settlingAllocation ? 'Cancelar compra (Contrapartida)' : 'Registrar pago / entrega'}
+        size="sm"
+      >
         <div className="space-y-4">
-          <div className="bg-slate-50 rounded-xl p-3">
-            <p className="text-[11px] text-muted-foreground">Deuda actual</p>
-            <p className="text-lg font-bold text-destructive">{formatCurrency(selectedCustomer?.balance || 0)}</p>
-          </div>
+          {settlingAllocation ? (
+            <div className="bg-emerald-500/10 border border-emerald-500/25 rounded-xl p-3 space-y-1">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-emerald-300">
+                Contrapartida de compra a cuenta
+              </p>
+              <p className="text-xs font-bold text-white">{settlingAllocation.itemsSummary}</p>
+              <p className="text-xs text-muted-foreground">
+                Resta cobrar: <strong className="text-emerald-300 font-mono">{formatCurrency(settlingAllocation.remainingAmount)}</strong>
+              </p>
+            </div>
+          ) : (
+            <div className="bg-white/[0.04] border border-white/10 rounded-xl p-3 flex items-center justify-between gap-2">
+              <div>
+                <p className="text-[11px] text-muted-foreground">Deuda actual de {selectedCustomer?.name}</p>
+                <p className="text-lg font-bold text-rose-400 font-mono">{formatCurrency(selectedCustomer?.balance || 0)}</p>
+              </div>
+              {(selectedCustomer?.balance || 0) > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setPaymentAmount(String(selectedCustomer!.balance))}
+                  className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-xs font-bold border border-emerald-500/30 transition-colors"
+                >
+                  Saldar todo
+                </button>
+              )}
+            </div>
+          )}
           <Input
-            label="Monto a pagar"
+            label="Monto a abonar (podés editarlo si es pago parcial)"
             type="number"
             step="0.01"
             value={paymentAmount}
@@ -540,14 +932,16 @@ export default function CustomersPage() {
             placeholder="0.00"
           />
           <Input
-            label="Descripción (opcional)"
+            label="Descripción / Comprobante"
             value={paymentDescription}
             onChange={(e) => setPaymentDescription(e.target.value)}
-            placeholder="Ej: Pago parcial, transferencia"
+            placeholder="Ej: Pago parcial, transferencia, efectivo"
           />
           <div className="flex gap-3">
-            <Button variant="outline" className="flex-1" onClick={() => setShowPaymentModal(false)}>Cancelar</Button>
-            <Button className="flex-1" onClick={handlePayment}>Registrar pago</Button>
+            <Button variant="outline" className="flex-1" onClick={() => { setShowPaymentModal(false); setSettlingAllocation(null) }}>Cancelar</Button>
+            <Button className="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white" onClick={handlePayment}>
+              {settlingAllocation ? 'Confirmar cancelación' : 'Registrar pago'}
+            </Button>
           </div>
         </div>
       </Modal>

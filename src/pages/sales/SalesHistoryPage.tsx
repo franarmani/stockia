@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import { supabase } from '@/lib/supabase'
 import { syncEngine } from '@/sync/syncEngine'
 import { getLocalCustomers, getLocalProducts } from '@/sync/storage'
@@ -6,6 +6,7 @@ import { isOnline } from '@/sync/connectivity'
 import { cachedQuery, todayKey } from '@/sync/remote'
 import { useAuthStore } from '@/stores/authStore'
 import { formatCurrency } from '@/lib/utils'
+import { normalizeSearchText } from '@/features/customers/accountLedger'
 import { SkeletonTable } from '@/components/ui/Skeleton'
 import Modal from '@/components/ui/Modal'
 import Badge from '@/components/ui/Badge'
@@ -20,7 +21,7 @@ import type { InvoicePDFData } from '@/lib/invoicePdf'
 import {
   Search, Receipt, CreditCard, Banknote,
   ArrowRightLeft, ChevronRight, ShoppingBag,
-  CircleDollarSign, Ban, Filter, Eye, Download, Loader2,
+  CircleDollarSign, Ban, Filter, Eye, Download, Loader2, X, Package,
 } from 'lucide-react'
 
 type SaleWithItems = Sale & {
@@ -46,7 +47,10 @@ export default function SalesHistoryPage() {
   const [sales, setSales] = useState<SaleWithItems[]>([])
   const [sellers, setSellers] = useState<{ id: string; name: string }[]>([])
   const [loading, setLoading] = useState(true)
+  const [searching, setSearching] = useState(false)
   const [search, setSearch] = useState('')
+  const [debouncedSearch, setDebouncedSearch] = useState('')
+  const [searchResults, setSearchResults] = useState<SaleWithItems[] | null>(null)
   const [period, setPeriod] = useState<'today' | 'week' | 'month' | 'all'>('today')
   const [sellerFilter, setSellerFilter] = useState('')
   const [paymentFilter, setPaymentFilter] = useState('')
@@ -58,6 +62,19 @@ export default function SalesHistoryPage() {
   const [showPreviewModal, setShowPreviewModal] = useState(false)
   const [previewPdfData, setPreviewPdfData] = useState<InvoicePDFData | null>(null)
   const [downloadingSale, setDownloadingSale] = useState(false)
+
+  // Debounce de búsqueda para consultar en todo el historial sin saturar el servidor
+  useEffect(() => {
+    const trimmed = search.trim()
+    if (!trimmed) {
+      setDebouncedSearch('')
+      setSearchResults(null)
+      setSearching(false)
+      return
+    }
+    const timer = setTimeout(() => setDebouncedSearch(trimmed), 280)
+    return () => clearTimeout(timer)
+  }, [search])
 
   useEffect(() => {
     setPage(1)
@@ -75,9 +92,18 @@ export default function SalesHistoryPage() {
   }, [profile?.business_id, period, sellerFilter, paymentFilter])
 
   useEffect(() => {
+    if (!profile?.business_id || !debouncedSearch) return
+    searchSalesGlobally(debouncedSearch)
+  }, [profile?.business_id, debouncedSearch, sellerFilter, paymentFilter])
+
+  useEffect(() => {
     if (!profile?.business_id) return
-    return syncEngine.onSynced(() => { fetchSales(); fetchSalesTotal() })
-  }, [profile?.business_id, period, sellerFilter, paymentFilter, page])
+    return syncEngine.onSynced(() => {
+      fetchSales()
+      fetchSalesTotal()
+      if (debouncedSearch) searchSalesGlobally(debouncedSearch)
+    })
+  }, [profile?.business_id, period, sellerFilter, paymentFilter, page, debouncedSearch])
 
   const filterKey = () => `${profile!.business_id}:${period}:${sellerFilter}:${paymentFilter}:${todayKey()}`
 
@@ -157,13 +183,207 @@ export default function SalesHistoryPage() {
     setTotalAmount(rows.filter((s) => !s.voided).reduce((sum, s) => sum + s.total, 0))
   }
 
-  const filtered = sales.filter((s) => {
-    if (!search) return true
-    const q = search.toLowerCase()
-    return s.customer?.name?.toLowerCase().includes(q) ||
-      s.note?.toLowerCase().includes(q) ||
-      s.sale_items?.some((i: SaleWithItems['sale_items'][number]) => i.product?.name?.toLowerCase().includes(q))
-  })
+  // Búsqueda global en TODO el historial (sin límite de página ni fecha, ignorando tildes y mayúsculas)
+  async function searchSalesGlobally(rawQuery: string) {
+    const businessId = profile!.business_id
+    const qNorm = normalizeSearchText(rawQuery)
+    if (!qNorm) {
+      setSearchResults(null)
+      return
+    }
+    setSearching(true)
+    try {
+      const [localProducts, localCustomers, allPending] = await Promise.all([
+        getLocalProducts(businessId),
+        getLocalCustomers(businessId),
+        syncEngine.getPendingSales(businessId),
+      ])
+
+      // 1. Ventas pendientes locales que coincidan
+      const pendingMatches = allPending
+        .filter((p) =>
+          (!sellerFilter || p.sale.seller_id === sellerFilter) &&
+          (!paymentFilter || p.sale.payment_method === paymentFilter)
+        )
+        .map((p) => ({
+          ...p.sale,
+          voided: false,
+          pending_sync: true,
+          note: [p.sale.note, 'Pendiente de sincronizar'].filter(Boolean).join(' · '),
+          customer: localCustomers.find((c) => c.id === p.sale.customer_id) ?? p.customerToCreate ?? null,
+          seller: { name: profile!.name },
+          sale_items: p.items.map((item) => ({
+            ...item,
+            product: localProducts.find((product) => product.id === item.product_id) ?? null,
+          })),
+        }) as unknown as SaleWithItems)
+        .filter((s) => matchesSaleQuery(s, qNorm))
+
+      if (!isOnline()) {
+        // Sin conexión: filtrar sobre ventas cargadas + pendientes
+        const merged = [...pendingMatches, ...sales.filter((s) => matchesSaleQuery(s, qNorm))]
+        setSearchResults(merged)
+        return
+      }
+
+      // 2. Identificar productos y clientes que coinciden (match sin tildes sobre catálogo local + fallback servidor)
+      let matchedProductIds = localProducts
+        .filter((p) =>
+          normalizeSearchText(p.name).includes(qNorm) ||
+          normalizeSearchText((p as any).code).includes(qNorm) ||
+          normalizeSearchText(p.barcode).includes(qNorm)
+        )
+        .map((p) => p.id)
+
+      let matchedCustomerIds = localCustomers
+        .filter((c) => normalizeSearchText(c.name).includes(qNorm))
+        .map((c) => c.id)
+
+      // Si el catálogo local aún no tenía todo o el producto fue dado de baja, buscar también directo en Supabase
+      const [{ data: remoteProds }, { data: remoteCusts }] = await Promise.all([
+        supabase
+          .from('products')
+          .select('id, name, code, barcode')
+          .eq('business_id', businessId)
+          .or(`name.ilike.%${rawQuery}%,code.ilike.%${rawQuery}%,barcode.ilike.%${rawQuery}%`)
+          .limit(300),
+        supabase
+          .from('customers')
+          .select('id, name')
+          .eq('business_id', businessId)
+          .ilike('name', `%${rawQuery}%`)
+          .limit(200),
+      ])
+
+      if (remoteProds) {
+        const set = new Set(matchedProductIds)
+        for (const p of remoteProds) set.add(p.id)
+        matchedProductIds = Array.from(set)
+      }
+      if (remoteCusts) {
+        const set = new Set(matchedCustomerIds)
+        for (const c of remoteCusts) set.add(c.id)
+        matchedCustomerIds = Array.from(set)
+      }
+
+      // 3. Buscar IDs de ventas por producto, cliente o nota en todo el historial
+      const matchedSaleIds = new Set<string>()
+      const chunkSize = 80
+
+      // 3a. Ventas que contienen cualquiera de los productos coincidentes
+      for (let i = 0; i < matchedProductIds.length; i += chunkSize) {
+        const chunk = matchedProductIds.slice(i, i + chunkSize)
+        const { data: itemRows } = await supabase
+          .from('sale_items')
+          .select('sale_id')
+          .in('product_id', chunk)
+          .limit(2000)
+        for (const r of (itemRows as { sale_id: string }[]) ?? []) {
+          matchedSaleIds.add(r.sale_id)
+        }
+      }
+
+      // 3b. Ventas de clientes coincidentes
+      for (let i = 0; i < matchedCustomerIds.length; i += chunkSize) {
+        const chunk = matchedCustomerIds.slice(i, i + chunkSize)
+        const { data: custSales } = await supabase
+          .from('sales')
+          .select('id')
+          .eq('business_id', businessId)
+          .in('customer_id', chunk)
+          .limit(1000)
+        for (const r of (custSales as { id: string }[]) ?? []) {
+          matchedSaleIds.add(r.id)
+        }
+      }
+
+      // 3c. Ventas cuya nota coincide
+      const { data: noteSales } = await supabase
+        .from('sales')
+        .select('id')
+        .eq('business_id', businessId)
+        .ilike('note', `%${rawQuery}%`)
+        .limit(500)
+      for (const r of (noteSales as { id: string }[]) ?? []) {
+        matchedSaleIds.add(r.id)
+      }
+
+      // 4. Traer las ventas completas ordenadas de más nueva a más vieja
+      const allIds = Array.from(matchedSaleIds)
+      const fetched: SaleWithItems[] = []
+      for (let i = 0; i < allIds.length; i += chunkSize) {
+        const chunk = allIds.slice(i, i + chunkSize)
+        let q = supabase
+          .from('sales')
+          .select('*, sale_items(*, product:products(*)), customer:customers(*), seller:users!sales_seller_id_fkey(name)')
+          .eq('business_id', businessId)
+          .in('id', chunk)
+        if (sellerFilter) q = q.eq('seller_id', sellerFilter)
+        if (paymentFilter) q = q.eq('payment_method', paymentFilter)
+        const { data } = await q
+        if (data) fetched.push(...(data as unknown as SaleWithItems[]))
+      }
+
+      fetched.sort((a, b) => b.created_at.localeCompare(a.created_at))
+      setSearchResults([...pendingMatches, ...fetched])
+    } catch (err) {
+      console.error('[SalesHistory] Error en búsqueda global:', err)
+      // Fallback local
+      setSearchResults(sales.filter((s) => matchesSaleQuery(s, qNorm)))
+    } finally {
+      setSearching(false)
+    }
+  }
+
+  function matchesSaleQuery(s: SaleWithItems, qNorm: string): boolean {
+    if (!qNorm) return true
+    return (
+      normalizeSearchText(s.customer?.name).includes(qNorm) ||
+      normalizeSearchText(s.note).includes(qNorm) ||
+      (s.sale_items?.some((i) =>
+        normalizeSearchText(i.product?.name).includes(qNorm) ||
+        normalizeSearchText(i.product?.code).includes(qNorm) ||
+        normalizeSearchText(i.product?.barcode).includes(qNorm)
+      ) ?? false)
+    )
+  }
+
+  const isGlobalSearchActive = Boolean(debouncedSearch)
+
+  const filtered = useMemo(() => {
+    if (isGlobalSearchActive) return searchResults ?? []
+    const qNorm = normalizeSearchText(search)
+    if (!qNorm) return sales
+    return sales.filter((s) => matchesSaleQuery(s, qNorm))
+  }, [isGlobalSearchActive, searchResults, sales, search])
+
+  // Resumen automático de productos vendidos cuando hay una búsqueda activa
+  const searchSummary = useMemo(() => {
+    if (!isGlobalSearchActive || !searchResults) return null
+    const qNorm = normalizeSearchText(debouncedSearch)
+    const activeSales = searchResults.filter((s) => !s.voided)
+    let matchedUnits = 0
+    let matchedProductTotal = 0
+    for (const s of activeSales) {
+      for (const item of s.sale_items || []) {
+        if (
+          normalizeSearchText(item.product?.name).includes(qNorm) ||
+          normalizeSearchText(item.product?.code).includes(qNorm) ||
+          normalizeSearchText(item.product?.barcode).includes(qNorm)
+        ) {
+          matchedUnits += Number(item.quantity) || 0
+          matchedProductTotal += (Number(item.quantity) || 0) * (Number(item.price) || 0)
+        }
+      }
+    }
+    const totalSalesAmount = activeSales.reduce((sum, s) => sum + (Number(s.total) || 0), 0)
+    return {
+      salesCount: activeSales.length,
+      totalSalesAmount,
+      matchedUnits,
+      matchedProductTotal,
+    }
+  }, [isGlobalSearchActive, searchResults, debouncedSearch])
 
   const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE))
 
@@ -270,8 +490,6 @@ export default function SalesHistoryPage() {
     }
   }
 
-  if (loading) return <div className="flex items-center justify-center h-96"><div className="animate-spin w-8 h-8 border-2 border-primary border-t-transparent rounded-full" /></div>
-
   return (
     <div className="animate-fade-in space-y-5 max-w-7xl mx-auto">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
@@ -285,13 +503,13 @@ export default function SalesHistoryPage() {
 
       {/* Period tabs + search */}
       <div className="flex flex-col sm:flex-row gap-3">
-        <div className="flex bg-surface border border-border rounded-xl p-1 gap-1 shrink-0 shadow-sm">
+        <div className={`flex bg-surface border border-border rounded-xl p-1 gap-1 shrink-0 shadow-sm transition-opacity ${isGlobalSearchActive ? 'opacity-50' : ''}`}>
           {periodTabs.map((t) => (
             <button
               key={t.id}
-              onClick={() => setPeriod(t.id)}
+              onClick={() => { setSearch(''); setPeriod(t.id) }}
               className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                period === t.id
+                period === t.id && !isGlobalSearchActive
                   ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-md shadow-blue-900/30'
                   : 'text-text-secondary hover:text-foreground hover:bg-surface-secondary'
               }`}
@@ -304,13 +522,55 @@ export default function SalesHistoryPage() {
           <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
           <input
             type="text"
-            placeholder="Buscar por cliente o producto..."
+            placeholder="Buscar producto o cliente en todo el historial (ej: fogón, ladrillo)..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="w-full h-10 pl-10 pr-3.5 rounded-xl border border-border bg-surface text-sm text-foreground placeholder:text-text-muted focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500/50 transition-all shadow-sm"
+            className="w-full h-10 pl-10 pr-9 rounded-xl border border-border bg-surface text-sm text-foreground placeholder:text-text-muted focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500/50 transition-all shadow-sm"
           />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch('')}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-lg text-muted-foreground hover:text-foreground hover:bg-surface-secondary transition-colors"
+              title="Limpiar búsqueda"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
       </div>
+
+      {/* Global search summary bar */}
+      {isGlobalSearchActive && !searching && searchSummary && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-blue-500/10 border border-blue-500/25 text-xs">
+          <div className="flex flex-wrap items-center gap-2 text-blue-200">
+            <Package className="w-4 h-4 text-blue-400 shrink-0" />
+            <span>
+              Resultados en <strong>todo el historial</strong> para <strong>"{debouncedSearch}"</strong>:
+            </span>
+            <span className="px-2 py-0.5 rounded-md bg-blue-500/20 text-white font-bold">
+              {searchSummary.salesCount} {searchSummary.salesCount === 1 ? 'venta' : 'ventas'}
+            </span>
+            {searchSummary.matchedUnits > 0 && (
+              <>
+                <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-200 font-bold">
+                  {searchSummary.matchedUnits} {searchSummary.matchedUnits === 1 ? 'unidad vendida' : 'unidades vendidas'}
+                </span>
+                <span className="text-emerald-300 font-mono font-bold">
+                  ({formatCurrency(searchSummary.matchedProductTotal)})
+                </span>
+              </>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setSearch('')}
+            className="text-blue-300 hover:text-white font-semibold underline underline-offset-2"
+          >
+            Volver al listado por fecha
+          </button>
+        </div>
+      )}
 
       {/* Filters row */}
       <div className="flex flex-wrap items-center gap-2">
@@ -344,18 +604,29 @@ export default function SalesHistoryPage() {
       </div>
 
       {/* Sales list */}
-      {loading ? (
+      {(loading && !isGlobalSearchActive) || searching ? (
         <SkeletonTable rows={6} />
       ) : filtered.length === 0 ? (
         <div className="cg-card text-center py-16 text-text-muted">
           <Receipt className="w-12 h-12 mx-auto mb-3 opacity-20 text-blue-400" />
-          <p className="text-sm font-semibold text-text-secondary">Sin ventas en este período</p>
-          <p className="text-xs text-text-muted mt-1">Prueba cambiando el rango de fechas o los filtros</p>
+          <p className="text-sm font-semibold text-text-secondary">
+            {isGlobalSearchActive ? `No se encontraron ventas para "${debouncedSearch}"` : 'Sin ventas en este período'}
+          </p>
+          <p className="text-xs text-text-muted mt-1">
+            {isGlobalSearchActive ? 'Probá con otra palabra o revisá los filtros de vendedor/pago' : 'Prueba cambiando el rango de fechas o los filtros'}
+          </p>
         </div>
       ) : (
         <div className="cg-card divide-y divide-border overflow-hidden">
           {filtered.map((sale) => {
             const Icon = PAYMENT_ICONS[sale.payment_method] || ArrowRightLeft
+            const qNorm = isGlobalSearchActive ? normalizeSearchText(debouncedSearch) : ''
+            const matchedItems = qNorm
+              ? (sale.sale_items || []).filter((i) =>
+                  normalizeSearchText(i.product?.name).includes(qNorm) ||
+                  normalizeSearchText(i.product?.code).includes(qNorm)
+                )
+              : []
             return (
               <button
                 key={sale.id}
@@ -370,19 +641,26 @@ export default function SalesHistoryPage() {
                   {sale.voided ? <Ban className="w-4 h-4" /> : <ShoppingBag className="w-4 h-4" />}
                 </div>
                 <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <p className="text-xs sm:text-sm font-bold text-foreground truncate group-hover:text-primary transition-colors">
-                      {sale.sale_items?.map((i: SaleWithItems['sale_items'][number]) => i.product?.name).filter(Boolean).join(', ') || 'Venta'}
+                      {sale.sale_items?.map((i: SaleWithItems['sale_items'][number]) =>
+                        i.quantity > 1 ? `${i.quantity}x ${i.product?.name}` : i.product?.name
+                      ).filter(Boolean).join(', ') || 'Venta'}
                     </p>
                     {sale.voided && (
                       <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30">
                         Anulada
                       </span>
                     )}
+                    {matchedItems.length > 0 && !sale.voided && (
+                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-300 border border-blue-500/30 shrink-0">
+                        {matchedItems.reduce((s, i) => s + (Number(i.quantity) || 0), 0)} u. coinciden
+                      </span>
+                    )}
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 mt-0.5 text-xs text-muted-foreground">
                     <span className="text-text-secondary font-medium">
-                      {new Date(sale.created_at).toLocaleDateString('es-AR', { day: 'numeric', month: 'short' })}
+                      {new Date(sale.created_at).toLocaleDateString('es-AR', { day: 'numeric', month: 'short', year: isGlobalSearchActive ? '2-digit' : undefined })}
                       {' '}
                       {new Date(sale.created_at).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })}
                     </span>
@@ -411,8 +689,8 @@ export default function SalesHistoryPage() {
         </div>
       )}
 
-      {/* Pagination */}
-      {!loading && totalCount > PAGE_SIZE && (
+      {/* Pagination (solo cuando no hay búsqueda global) */}
+      {!loading && !isGlobalSearchActive && totalCount > PAGE_SIZE && (
         <div className="flex items-center justify-between text-sm pt-2">
           <Button variant="secondary" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
             Anterior
