@@ -106,7 +106,7 @@ export default function MenuLauncher() {
   async function salesSince(key: string, startISO: string): Promise<Array<{ total: number; created_at: string }>> {
     const businessId = profile!.business_id
     const [remote, pending] = await Promise.all([
-      cachedQuery(key, supabase.from('sales').select('total, created_at').eq('business_id', businessId).gte('created_at', startISO).order('created_at')),
+      cachedQuery(key, supabase.from('sales').select('total, created_at').eq('business_id', businessId).eq('voided', false).gte('created_at', startISO).order('created_at')),
       syncEngine.getPendingSales(businessId),
     ])
     const local = pending.map(p => ({ total: p.sale.total, created_at: p.sale.created_at })).filter(s => s.created_at >= startISO)
@@ -120,7 +120,7 @@ export default function MenuLauncher() {
     const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString()
 
     const [todayData, products, sessions] = await Promise.all([
-      salesSince(`menu_sales_today:${businessId}:${todayKey()}`, start),
+      salesSince(`menu_sales_today_v:${businessId}:${todayKey()}`, start),
       getLocalProducts(businessId),
       syncEngine.pullRows<{ id: string; opening_amount: number; status: string }>('cash_sessions', businessId, () =>
         supabase.from('cash_sessions').select('*').eq('business_id', businessId)),
@@ -156,7 +156,7 @@ export default function MenuLauncher() {
     if (!profile) return
     const now = new Date()
     const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString()
-    const data = await salesSince(`menu_sales_week:${profile.business_id}:${todayKey()}`, sevenDaysAgo)
+    const data = await salesSince(`menu_sales_week_v:${profile.business_id}:${todayKey()}`, sevenDaysAgo)
 
     if (!data || data.length === 0) {
       setWeeklySales([])

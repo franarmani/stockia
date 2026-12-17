@@ -88,11 +88,11 @@ export default function DashboardPage() {
     // Servidor (o lo último guardado sin conexión) + ventas de este equipo todavía sin sincronizar.
     const day = todayKey()
     const [salesTodayRes, salesWeekRes, localProducts, sessions, salesDetailRes, pendingSales] = await Promise.all([
-      cachedQuery(`dash_sales_today:${businessId}:${day}`, supabase.from('sales').select('total').eq('business_id', businessId).gte('created_at', startOfDay)),
-      cachedQuery(`dash_sales_week:${businessId}:${day}`, supabase.from('sales').select('total, created_at').eq('business_id', businessId).gte('created_at', startOfWeek)),
+      cachedQuery(`dash_sales_today_v:${businessId}:${day}`, supabase.from('sales').select('total').eq('business_id', businessId).eq('voided', false).gte('created_at', startOfDay)),
+      cachedQuery(`dash_sales_week_v:${businessId}:${day}`, supabase.from('sales').select('total, created_at').eq('business_id', businessId).eq('voided', false).gte('created_at', startOfWeek)),
       getLocalProducts(businessId),
       syncEngine.pullRows<any>('cash_sessions', businessId, () => supabase.from('cash_sessions').select('*').eq('business_id', businessId)),
-      cachedQuery(`dash_sales_detail:${businessId}:${day}`, supabase.from('sales').select('*, sale_items(quantity, price, product:products(purchase_price))').eq('business_id', businessId).gte('created_at', startOfDay)),
+      cachedQuery(`dash_sales_detail_v:${businessId}:${day}`, supabase.from('sales').select('*, sale_items(quantity, price, product:products(purchase_price))').eq('business_id', businessId).eq('voided', false).gte('created_at', startOfDay)),
       syncEngine.getPendingSales(businessId),
     ])
 

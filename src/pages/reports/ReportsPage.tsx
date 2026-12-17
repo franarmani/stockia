@@ -39,6 +39,7 @@ async function fetchAllSalesInBatches(businessId: string, startISO: string): Pro
       .from('sales')
       .select('id, business_id, total, payment_method, seller_id, customer_id, created_at, sale_items(product_id, quantity, price, cost_at_sale), seller:users!sales_seller_id_fkey(name), customer:customers(name)')
       .eq('business_id', businessId)
+      .eq('voided', false)
       .gte('created_at', startISO)
       .order('created_at', { ascending: false })
       .range(from, from + batchSize - 1)

@@ -3,7 +3,7 @@ import { supabase } from '@/lib/supabase'
 import { syncEngine } from '@/sync/syncEngine'
 import { getLocalCustomers, getLocalProducts } from '@/sync/storage'
 import { isOnline } from '@/sync/connectivity'
-import { cachedQuery, todayKey } from '@/sync/remote'
+import { cachedQuery, todayKey, expireReadCache } from '@/sync/remote'
 import { useAuthStore } from '@/stores/authStore'
 import { formatCurrency } from '@/lib/utils'
 import { normalizeSearchText, cleanNote } from '@/features/customers/accountLedger'
@@ -417,6 +417,7 @@ export default function SalesHistoryPage() {
       const { data: result, error } = await (supabase as any).rpc('void_sale', { p_sale_id: selectedSale.id, p_pin: pin })
       if (error) throw error
       if (result === 'bad_pin') { toast.error('Código de encargado incorrecto'); return }
+      expireReadCache()
       toast.success('Venta anulada correctamente')
       setSelectedSale(null)
       fetchSales()
