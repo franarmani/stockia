@@ -339,6 +339,32 @@ export default function CustomersPage() {
     fetchCustomers()
   }
 
+  /** Cierra toda la cuenta del cliente de una vez: registra un cobro por el saldo completo. */
+  async function settleAll(customer: Customer) {
+    const balance = Math.round((Number(customer.balance) || 0) * 100) / 100
+    if (balance <= 0) return
+    if (!confirm(`¿Saldar toda la cuenta de ${customer.name}? Se registra un cobro de ${formatCurrency(balance)} y la deuda queda en $0.`)) return
+    try {
+      await syncEngine.recordCustomerPayment(
+        profile!.business_id,
+        profile!.id,
+        { id: customer.id, balance },
+        balance,
+        'Cuenta saldada (cobro total)'
+      )
+    } catch (error) {
+      console.error('[Customers] settle all failed:', error)
+      toast.error('Error al saldar la cuenta')
+      return
+    }
+    toast.success(withSyncNote(`Cuenta saldada: ${formatCurrency(balance)} cobrados`))
+    if (showHistoryModal) {
+      setSelectedCustomer({ ...customer, balance: 0 })
+      viewHistory({ ...customer, balance: 0 }, true)
+    }
+    fetchCustomers()
+  }
+
   async function onSubmit(data: CustomerForm) {
     const baseFields = {
       name: data.name,
@@ -609,6 +635,9 @@ export default function CustomersPage() {
                         <Button size="sm" onClick={() => openPayment(customer)} className="bg-emerald-600 hover:bg-emerald-500 text-white">
                           <DollarSign className="w-3.5 h-3.5" /> Cobrar
                         </Button>
+                        <Button size="sm" variant="outline" onClick={() => settleAll(customer)}>
+                          <CheckCircle2 className="w-3.5 h-3.5" /> Saldar todo
+                        </Button>
                       </>
                     ) : (
                       <>
@@ -748,6 +777,12 @@ export default function CustomersPage() {
                 >
                   <DollarSign className="w-3.5 h-3.5" />
                   Registrar pago / entrega
+                </Button>
+              )}
+              {selectedCustomer && Number(selectedCustomer.balance) > 0 && (
+                <Button size="sm" variant="outline" onClick={() => settleAll(selectedCustomer)}>
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  Saldar todo
                 </Button>
               )}
             </div>

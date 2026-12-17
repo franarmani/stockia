@@ -1784,14 +1784,11 @@ function PurchaseForm({
                   });
                 // Renglones sin producto del catálogo: se crean como productos nuevos para que sumen stock.
                 let finalItems = validItems;
+                let createdCount = 0;
                 if (updateStock && doc.document_type !== "credit_note") {
                   const unlinked = validItems.filter((i) => !i.product_id);
                   if (unlinked.length > 0) {
-                    const names = unlinked.map((i) => `• ${i.description.trim()}`).join("\n");
-                    if (!confirm(`Estos artículos no están en tu catálogo:\n${names}\n\nSe van a crear como productos nuevos (precio de venta = costo, lo podés cambiar en Productos) y se les suma el stock comprado. ¿Continuar?`)) {
-                      setSaving(false);
-                      return;
-                    }
+                    createdCount = unlinked.length;
                     const businessId = useAuthStore.getState().profile!.business_id;
                     finalItems = await Promise.all(
                       validItems.map(async (i) => {
@@ -1821,6 +1818,7 @@ function PurchaseForm({
                   }
                 }
                 await onSave({ supplierId, document: doc, items: finalItems, updateStock });
+                if (createdCount > 0) toast.info(`Se crearon ${createdCount} ${createdCount === 1 ? "producto nuevo" : "productos nuevos"} con su stock. Ajustá el precio de venta en Productos.`);
               } catch (e: any) {
                 setError(e.message);
               } finally {
