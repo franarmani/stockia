@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { supabase } from '@/lib/supabase'
 import { syncEngine } from '@/sync/syncEngine'
-import { getLocalProducts } from '@/sync/storage'
+import { getLocalProducts, getLocalCustomers } from '@/sync/storage'
 import { cachedQuery, todayKey } from '@/sync/remote'
 import { useAuthStore } from '@/stores/authStore'
 import { useBusinessStore } from '@/stores/businessStore'
@@ -47,6 +47,8 @@ interface DashboardData {
   todayMargin: number
   avgTicket: number
   lowStockProducts: Product[]
+  debtTotal: number
+  debtCount: number
   chartData: { name: string; ventas: number }[]
   cajaOpen: boolean
   cajaExpected: number
@@ -137,6 +139,9 @@ export default function DashboardPage() {
       chartEntries.push({ name: dayNames[d.getDay()], ventas: dayTotal })
     }
 
+    const debtors = (await getLocalCustomers(businessId)).filter((c) => Number(c.balance) > 0)
+    const debtTotal = debtors.reduce((sum, c) => sum + Number(c.balance), 0)
+    const debtCount = debtors.length
     const lowStockProducts = localProducts
       .filter(p => p.active !== false && p.stock <= 5 && p.stock <= p.stock_min)
       .sort((a, b) => a.stock - b.stock)
@@ -149,6 +154,8 @@ export default function DashboardPage() {
       todayMargin,
       avgTicket: todayData.length > 0 ? todaySales / todayData.length : 0,
       lowStockProducts,
+      debtTotal,
+      debtCount,
       chartData: chartEntries,
       cajaOpen: !!openSession,
       cajaExpected,
@@ -227,6 +234,22 @@ export default function DashboardPage() {
         </div>
         <div className="pointer-events-none absolute -top-16 -right-10 w-56 h-56 rounded-full bg-[radial-gradient(closest-side,rgba(154,169,255,0.18),transparent)]" />
       </div>
+
+      {/* Cuentas corrientes */}
+      <button
+        type="button"
+        onClick={() => navigate('/customers?deuda=1')}
+        className="cg-card p-4 w-full flex items-center justify-between gap-3 text-left hover:border-primary/40 transition-colors"
+      >
+        <div>
+          <p className="text-[11px] font-medium text-muted-foreground uppercase tracking-wide">Cuentas corrientes · por cobrar</p>
+          <p className="text-xl font-bold text-foreground font-mono tabular-nums mt-1">{formatCurrency(data.debtTotal)}</p>
+          <p className="text-xs text-muted-foreground mt-0.5">
+            {data.debtCount > 0 ? `${data.debtCount} ${data.debtCount === 1 ? 'cliente debe' : 'clientes deben'} plata` : 'Nadie te debe por ahora'}
+          </p>
+        </div>
+        <span className="text-xs font-bold text-primary shrink-0">Ver cuentas →</span>
+      </button>
 
       {/* Stats grid */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">

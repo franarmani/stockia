@@ -7,6 +7,7 @@ import { inlineImage } from '@/lib/documentLayout'
 import { formatCurrency } from '@/lib/utils'
 import { toArrayBuffer, triggerDownload } from '@/lib/import/exportWriter'
 import type { AccountMovement } from '@/types/database'
+import { cleanNote } from './accountLedger'
 
 export interface StatementRow { date: string; concept: string; charge: number; payment: number; balance: number }
 
@@ -22,7 +23,7 @@ export function buildStatement(movements: Pick<AccountMovement, 'type' | 'amount
       const charge = m.type === 'payment' ? 0 : Math.max(amount, 0)
       const payment = m.type === 'payment' ? Math.abs(amount) : Math.max(-amount, 0)
       balance = Math.round((balance + charge - payment) * 100) / 100
-      const concept = m.note?.trim() || (m.type === 'payment' ? 'Pago' : m.sale_id ? 'Compra a cuenta' : 'Ajuste')
+      const concept = cleanNote(m.note) || (m.type === 'payment' ? 'Pago' : m.sale_id ? 'Compra a cuenta' : 'Ajuste')
       return { date: m.created_at, concept, charge, payment, balance }
     })
 }

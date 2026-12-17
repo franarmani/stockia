@@ -9,7 +9,7 @@ import { useBusinessStore } from '@/stores/businessStore'
 import { useHotkeys } from '@/hooks/useHotkeys'
 import {
   LogOut, LayoutDashboard,
-  ShoppingCart, Package, Truck, Scale, Users, FileText, Wallet,
+  ShoppingCart, Package, Truck, Scale, Users, FileText, Wallet, HandCoins,
   Receipt, BarChart3, Settings, Menu, X, ChevronLeft, ChevronRight,
   Music, CalendarDays, ClipboardList, TrendingUp, Sparkles, Store, ChevronDown, User, Tag, Crown, Gift, Globe, MessageCircle, ShoppingBag, Warehouse, Building2, LifeBuoy
 } from 'lucide-react'
@@ -48,6 +48,7 @@ const NAV_SECTIONS = [
     label: 'Clientes',
     items: [
       { name: 'Clientes', href: '/customers', icon: Users },
+      { name: 'Cuentas corrientes', href: '/customers?deuda=1', icon: HandCoins },
       { name: 'Presupuestos', href: '/presupuestos', icon: ClipboardList, plan: 'premium' as const },
       { name: 'Club de puntos', href: '/club', icon: Gift, plan: 'premium' as const },
     ],

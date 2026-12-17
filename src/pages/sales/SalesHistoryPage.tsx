@@ -6,7 +6,7 @@ import { isOnline } from '@/sync/connectivity'
 import { cachedQuery, todayKey } from '@/sync/remote'
 import { useAuthStore } from '@/stores/authStore'
 import { formatCurrency } from '@/lib/utils'
-import { normalizeSearchText } from '@/features/customers/accountLedger'
+import { normalizeSearchText, cleanNote } from '@/features/customers/accountLedger'
 import { SkeletonTable } from '@/components/ui/Skeleton'
 import Modal from '@/components/ui/Modal'
 import Badge from '@/components/ui/Badge'
@@ -41,8 +41,6 @@ const PAYMENT_ICONS: Record<string, typeof Banknote> = {
 
 const PAGE_SIZE = 30
 
-// Código interno de idempotencia que agrega la sincronización; no es para el usuario.
-const cleanNote = (n?: string | null) => (n || '').replace(/\s*\[offline:[^\]]*\]/g, '').trim()
 
 export default function SalesHistoryPage() {
   const { profile } = useAuthStore()

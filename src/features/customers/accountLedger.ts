@@ -35,6 +35,9 @@ export interface LedgerEntry {
 }
 
 /** Normaliza texto para búsquedas sin distinguir mayúsculas ni tildes (ej: "FOGON" === "Fogón"). */
+// Código interno de idempotencia que agrega la sincronización a la nota de las ventas; no es para el usuario.
+export const cleanNote = (n?: string | null) => (n || '').replace(/\s*\[offline:[^\]]*\]/g, '').trim()
+
 export function normalizeSearchText(text: string | null | undefined): string {
   if (!text) return ''
   return text
@@ -46,7 +49,7 @@ export function normalizeSearchText(text: string | null | undefined): string {
 
 export function formatSaleItemsSummary(sale: CustomerSaleWithItems): string {
   const items = sale.sale_items ?? []
-  if (items.length === 0) return sale.note?.trim() || 'Compra a cuenta corriente'
+  if (items.length === 0) return cleanNote(sale.note) || 'Compra a cuenta corriente'
   return items
     .map((item) => {
       const name = item.product?.name || 'Producto'

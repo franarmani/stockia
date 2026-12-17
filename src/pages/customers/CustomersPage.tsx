@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { supabase } from '@/lib/supabase'
 import { syncEngine } from '@/sync/syncEngine'
 import { getLocalCustomers } from '@/sync/storage'
@@ -12,6 +13,7 @@ import { findDuplicateGroups, suggestKeep } from '@/features/customers/duplicate
 import { expireReadCache } from '@/sync/remote'
 import { downloadStatementExcel, downloadStatementPdf, loadStatement } from '@/features/customers/accountStatement'
 import {
+  cleanNote,
   buildCustomerLedger,
   computeCreditSaleAllocations,
   formatSaleItemsSummary,
@@ -91,7 +93,8 @@ export default function CustomersPage() {
   const listFp = useRef('')
   const chargesFp = useRef('')
   const [search, setSearch] = useState('')
-  const [onlyWithDebt, setOnlyWithDebt] = useState(false)
+  const [searchParams] = useSearchParams()
+  const [onlyWithDebt, setOnlyWithDebt] = useState(searchParams.get('deuda') === '1')
   const [showModal, setShowModal] = useState(false)
   const [showHistoryModal, setShowHistoryModal] = useState(false)
   const [historyLoading, setHistoryLoading] = useState(false)
@@ -185,6 +188,7 @@ export default function CustomersPage() {
       expireReadCache()
       await syncEngine.pullLatestCustomers(profile!.business_id, { forceRemote: true })
       await fetchCustomers()
+      if (dupGroups.length <= 1) setShowMerge(false)
     } catch (e: any) {
       toast.error(e?.message || 'No se pudo unir los clientes')
     } finally {
@@ -274,7 +278,7 @@ export default function CustomersPage() {
       const summary = allocation.itemsSummary.length > 60
         ? `${allocation.itemsSummary.slice(0, 60)}...`
         : allocation.itemsSummary
-      setPaymentDescription(`Cancelación: ${summary} (${shortDate})`)
+      setPaymentDescription(`Cobro: ${summary} (${shortDate})`)
     } else {
       setSettlingAllocation(null)
       setPaymentAmount('')
@@ -411,6 +415,8 @@ export default function CustomersPage() {
 
   const customersWithDebtCount = customers.filter((c) => Number(c.balance) > 0).length
 
+  const totalOwed = customers.reduce((sum, c) => sum + Math.max(0, Number(c.balance) || 0), 0)
+
   const filtered = customers.filter((c) => {
     if (onlyWithDebt && !(Number(c.balance) > 0)) return false
     const q = normalizeSearchText(search)
@@ -422,6 +428,7 @@ export default function CustomersPage() {
       ((c as any).doc_nro && String((c as any).doc_nro).includes(search))
     )
   })
+  if (onlyWithDebt) filtered.sort((a, b) => Number(b.balance) - Number(a.balance))
 
   return (
     <div className="space-y-6 animate-fade-in">
@@ -435,6 +442,12 @@ export default function CustomersPage() {
           Nuevo cliente
         </Button>
       </div>
+
+      {onlyWithDebt && (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm">
+          <span className="text-rose-200">Te deben en total <b className="font-mono">{formatCurrency(totalOwed)}</b> · {customersWithDebtCount} {customersWithDebtCount === 1 ? 'cliente' : 'clientes'}. Tocá "Ver cuenta" para ver el detalle o "Cobrar" para registrar un pago.</span>
+        </div>
+      )}
 
       {dupGroups.length > 0 && (
         <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm">
@@ -588,13 +601,26 @@ export default function CustomersPage() {
                 </TableCell>
                 <TableCell>
                   <div className="flex gap-1">
-                    <Button variant="ghost" size="icon" onClick={() => viewHistory(customer)} title="Historial">
-                      <History className="w-4 h-4" />
-                    </Button>
-                    {customer.balance > 0 && (
-                      <Button variant="ghost" size="icon" onClick={() => openPayment(customer)} title="Registrar pago">
-                        <DollarSign className="w-4 h-4 text-green-600" />
-                      </Button>
+                    {onlyWithDebt ? (
+                      <>
+                        <Button variant="outline" size="sm" onClick={() => viewHistory(customer)}>
+                          <History className="w-3.5 h-3.5" /> Ver cuenta
+                        </Button>
+                        <Button size="sm" onClick={() => openPayment(customer)} className="bg-emerald-600 hover:bg-emerald-500 text-white">
+                          <DollarSign className="w-3.5 h-3.5" /> Cobrar
+                        </Button>
+                      </>
+                    ) : (
+                      <>
+                        <Button variant="ghost" size="icon" onClick={() => viewHistory(customer)} title="Historial / cuenta corriente">
+                          <History className="w-4 h-4" />
+                        </Button>
+                        {customer.balance > 0 && (
+                          <Button variant="ghost" size="icon" onClick={() => openPayment(customer)} title="Registrar pago">
+                            <DollarSign className="w-4 h-4 text-green-600" />
+                          </Button>
+                        )}
+                      </>
                     )}
                     <Button variant="ghost" size="icon" onClick={() => openEdit(customer)}>
                       <Edit className="w-4 h-4" />
@@ -673,7 +699,7 @@ export default function CustomersPage() {
         open={showHistoryModal}
         onClose={() => setShowHistoryModal(false)}
         title={`Cuenta corriente · ${selectedCustomer?.name ?? ''}`}
-        size="lg"
+        size="xl"
       >
         <div className="space-y-4">
           {/* Resumen KPIs + acciones rápidas */}
@@ -730,6 +756,16 @@ export default function CustomersPage() {
               <Button variant="outline" size="sm" onClick={() => exportStatement('excel')}>Excel</Button>
             </div>
           </div>
+
+          <details className="rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 text-xs text-muted-foreground">
+            <summary className="cursor-pointer font-bold text-foreground">¿Cómo funciona la cuenta corriente?</summary>
+            <ol className="list-decimal pl-4 mt-2 space-y-1">
+              <li>Al vender, elegí el cliente y el pago <b>Cuenta corriente</b>: la compra queda anotada como deuda y el cliente se lleva la mercadería sin pagar.</li>
+              <li>Cada compra a cuenta se ve acá con sus productos y un estado: <b>Pendiente</b> (nada pagado), <b>Parcial</b> (pagó una parte) o <b>Pagado</b>.</li>
+              <li>Cuando el cliente paga, tocá <b>Saldar</b> en esa compra. Se registra el cobro (la contrapartida) y la deuda baja. Podés cobrar menos y queda como Parcial.</li>
+              <li>En <b>Debe / Haber</b> ves cada cargo y cada pago con el saldo que queda después. El <b>saldo</b> es lo que el cliente todavía debe.</li>
+            </ol>
+          </details>
 
           {/* Pestañas */}
           <div className="flex bg-white/[0.04] border border-white/10 rounded-xl p-1 gap-1">
@@ -839,8 +875,8 @@ export default function CustomersPage() {
                         <p className={`text-sm font-semibold ${alloc.status === 'paid' ? 'text-white/60 line-through' : 'text-white'}`}>
                           {alloc.itemsSummary}
                         </p>
-                        {alloc.sale.note && (
-                          <p className="text-[11px] text-muted-foreground">Nota: {alloc.sale.note}</p>
+                        {cleanNote(alloc.sale.note) && (
+                          <p className="text-[11px] text-muted-foreground">Nota: {cleanNote(alloc.sale.note)}</p>
                         )}
                         {alloc.status === 'partial' && (
                           <p className="text-[11px] text-amber-300 font-medium">
@@ -964,14 +1000,14 @@ export default function CustomersPage() {
       <Modal
         open={showPaymentModal}
         onClose={() => { setShowPaymentModal(false); setSettlingAllocation(null) }}
-        title={settlingAllocation ? 'Cancelar compra (Contrapartida)' : 'Registrar pago / entrega'}
+        title={settlingAllocation ? 'Cobrar esta compra' : 'Registrar pago / entrega'}
         size="sm"
       >
         <div className="space-y-4">
           {settlingAllocation ? (
             <div className="bg-emerald-500/10 border border-emerald-500/25 rounded-xl p-3 space-y-1">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-emerald-300">
-                Contrapartida de compra a cuenta
+                Compra a cuenta que vas a cobrar
               </p>
               <p className="text-xs font-bold text-white">{settlingAllocation.itemsSummary}</p>
               <p className="text-xs text-muted-foreground">
@@ -996,7 +1032,7 @@ export default function CustomersPage() {
             </div>
           )}
           <Input
-            label="Monto a abonar (podés editarlo si es pago parcial)"
+            label="¿Cuánto te pagó? (si paga una parte, poné menos y queda como Parcial)"
             type="number"
             step="0.01"
             value={paymentAmount}
@@ -1012,7 +1048,7 @@ export default function CustomersPage() {
           <div className="flex gap-3">
             <Button variant="outline" className="flex-1" onClick={() => { setShowPaymentModal(false); setSettlingAllocation(null) }}>Cancelar</Button>
             <Button className="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white" onClick={handlePayment}>
-              {settlingAllocation ? 'Confirmar cancelación' : 'Registrar pago'}
+              {settlingAllocation ? 'Confirmar cobro' : 'Registrar pago'}
             </Button>
           </div>
         </div>

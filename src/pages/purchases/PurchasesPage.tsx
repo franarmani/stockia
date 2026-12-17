@@ -24,6 +24,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { toast } from "sonner";
+import { supabase } from "@/lib/supabase";
 import { syncEngine } from "@/sync/syncEngine";
 import { isOnline, withSyncNote } from "@/sync/connectivity";
 import Button from "@/components/ui/Button";
@@ -1721,7 +1722,7 @@ function PurchaseForm({
             </label>
             {updateStock && items.some((i) => i.description?.trim() && i.unit_cost && !i.product_id) && (
               <p className="mt-2 text-[11px] text-amber-300">
-                Hay renglones sin producto del catálogo: esos no suman stock. Elegí el producto de la lista que aparece al escribir.
+                Hay renglones sin producto del catálogo: al confirmar se crean como productos nuevos y suman stock. Si ya existe, elegilo de la lista que aparece al escribir.
               </p>
             )}
           </div>
@@ -1781,7 +1782,45 @@ function PurchaseForm({
                     const hits = products.filter((p: any) => normName(p.name) === normName(i.description));
                     return hits.length === 1 ? { ...i, product_id: hits[0].id } : i;
                   });
-                await onSave({ supplierId, document: doc, items: validItems, updateStock });
+                // Renglones sin producto del catálogo: se crean como productos nuevos para que sumen stock.
+                let finalItems = validItems;
+                if (updateStock && doc.document_type !== "credit_note") {
+                  const unlinked = validItems.filter((i) => !i.product_id);
+                  if (unlinked.length > 0) {
+                    const names = unlinked.map((i) => `• ${i.description.trim()}`).join("\n");
+                    if (!confirm(`Estos artículos no están en tu catálogo:\n${names}\n\nSe van a crear como productos nuevos (precio de venta = costo, lo podés cambiar en Productos) y se les suma el stock comprado. ¿Continuar?`)) {
+                      setSaving(false);
+                      return;
+                    }
+                    const businessId = useAuthStore.getState().profile!.business_id;
+                    finalItems = await Promise.all(
+                      validItems.map(async (i) => {
+                        if (i.product_id) return i;
+                        const id = crypto.randomUUID();
+                        const cost = Number(i.unit_cost) || 0;
+                        const row = {
+                          id,
+                          name: i.description.trim(),
+                          sale_price: cost,
+                          purchase_price: cost,
+                          avg_cost: cost,
+                          stock: 0,
+                          stock_min: 3,
+                          unit: "u",
+                          active: true,
+                          created_at: new Date().toISOString(),
+                        };
+                        await syncEngine.createRow("products", businessId, row);
+                        // Con conexión se sube ya mismo: la compra necesita que el producto exista en el servidor.
+                        if (isOnline()) {
+                          await supabase.from("products").upsert({ ...row, business_id: businessId } as any, { onConflict: "id" });
+                        }
+                        return { ...i, product_id: id };
+                      })
+                    );
+                  }
+                }
+                await onSave({ supplierId, document: doc, items: finalItems, updateStock });
               } catch (e: any) {
                 setError(e.message);
               } finally {
