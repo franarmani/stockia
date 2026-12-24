@@ -21,7 +21,7 @@ import type { InvoicePDFData } from '@/lib/invoicePdf'
 import {
   Search, Receipt, CreditCard, Banknote,
   ArrowRightLeft, ChevronRight, ShoppingBag,
-  CircleDollarSign, Ban, Filter, Eye, Download, Loader2, X, Package,
+  CircleDollarSign, Ban, Filter, Eye, Download, Loader2, X, Package, Truck,
 } from 'lucide-react'
 
 type SaleWithItems = Sale & {
@@ -272,29 +272,40 @@ export default function SalesHistoryPage() {
       const chunkSize = 80
 
       // 3a. Ventas que contienen cualquiera de los productos coincidentes
+      // El servidor devuelve como máximo 1000 filas por pedido: se pide de a páginas hasta traer todo.
+      const PAGE = 1000
       for (let i = 0; i < matchedProductIds.length; i += chunkSize) {
         const chunk = matchedProductIds.slice(i, i + chunkSize)
-        const { data: itemRows } = await supabase
-          .from('sale_items')
-          .select('sale_id')
-          .in('product_id', chunk)
-          .limit(2000)
-        for (const r of (itemRows as { sale_id: string }[]) ?? []) {
-          matchedSaleIds.add(r.sale_id)
+        for (let from = 0; ; from += PAGE) {
+          const { data: itemRows, error: itemErr } = await supabase
+            .from('sale_items')
+            .select('sale_id')
+            .in('product_id', chunk)
+            .order('id')
+            .range(from, from + PAGE - 1)
+          if (itemErr) throw itemErr
+          for (const r of (itemRows as { sale_id: string }[]) ?? []) {
+            matchedSaleIds.add(r.sale_id)
+          }
+          if (!itemRows || itemRows.length < PAGE) break
         }
       }
 
       // 3b. Ventas de clientes coincidentes
       for (let i = 0; i < matchedCustomerIds.length; i += chunkSize) {
         const chunk = matchedCustomerIds.slice(i, i + chunkSize)
-        const { data: custSales } = await supabase
-          .from('sales')
-          .select('id')
-          .eq('business_id', businessId)
-          .in('customer_id', chunk)
-          .limit(1000)
-        for (const r of (custSales as { id: string }[]) ?? []) {
-          matchedSaleIds.add(r.id)
+        for (let from = 0; ; from += PAGE) {
+          const { data: custSales } = await supabase
+            .from('sales')
+            .select('id')
+            .eq('business_id', businessId)
+            .in('customer_id', chunk)
+            .order('id')
+            .range(from, from + PAGE - 1)
+          for (const r of (custSales as { id: string }[]) ?? []) {
+            matchedSaleIds.add(r.id)
+          }
+          if (!custSales || custSales.length < PAGE) break
         }
       }
 
@@ -365,6 +376,8 @@ export default function SalesHistoryPage() {
     const activeSales = searchResults.filter((s) => !s.voided)
     let matchedUnits = 0
     let matchedProductTotal = 0
+    let firstDate: string | null = null
+    const byProduct = new Map<string, { name: string; units: number; amount: number }>()
     for (const s of activeSales) {
       for (const item of s.sale_items || []) {
         if (
@@ -372,8 +385,16 @@ export default function SalesHistoryPage() {
           normalizeSearchText(item.product?.code).includes(qNorm) ||
           normalizeSearchText(item.product?.barcode).includes(qNorm)
         ) {
-          matchedUnits += Number(item.quantity) || 0
-          matchedProductTotal += (Number(item.quantity) || 0) * (Number(item.price) || 0)
+          const qty = Number(item.quantity) || 0
+          const amount = qty * (Number(item.price) || 0)
+          matchedUnits += qty
+          matchedProductTotal += amount
+          if (!firstDate || s.created_at < firstDate) firstDate = s.created_at
+          const key = item.product?.name || 'Producto'
+          const cur = byProduct.get(key) ?? { name: key, units: 0, amount: 0 }
+          cur.units += qty
+          cur.amount += amount
+          byProduct.set(key, cur)
         }
       }
     }
@@ -383,6 +404,8 @@ export default function SalesHistoryPage() {
       totalSalesAmount,
       matchedUnits,
       matchedProductTotal,
+      firstDate,
+      products: [...byProduct.values()].sort((a, b) => b.units - a.units),
     }
   }, [isGlobalSearchActive, searchResults, debouncedSearch])
 
@@ -464,6 +487,16 @@ export default function SalesHistoryPage() {
       logoUrl: business.logo_url,
       primaryColor: (business as any).primary_color,
     }
+  }
+
+  function handleOpenRemito(sale: SaleWithItems) {
+    const data = buildPDFDataFromSale(sale)
+    if (!data) {
+      toast.error('No se pudo generar el remito')
+      return
+    }
+    setPreviewPdfData({ ...data, documentKind: 'remito', remitoRef: sale.id.slice(0, 8).toUpperCase() })
+    setShowPreviewModal(true)
   }
 
   function handleOpenSalePreview(sale: SaleWithItems) {
@@ -571,6 +604,22 @@ export default function SalesHistoryPage() {
           >
             Volver al listado por fecha
           </button>
+        </div>
+      )}
+
+      {isGlobalSearchActive && !searching && searchSummary && searchSummary.products.length > 0 && (
+        <div className="rounded-xl border border-white/10 bg-white/[0.03] px-4 py-3 text-xs space-y-1.5">
+          <p className="text-muted-foreground">
+            Total vendido por producto{searchSummary.firstDate ? ` desde el ${new Date(searchSummary.firstDate).toLocaleDateString('es-AR')} (primera venta registrada)` : ''}. No incluye ventas anuladas.
+          </p>
+          {searchSummary.products.slice(0, 12).map((p) => (
+            <div key={p.name} className="flex items-center justify-between gap-3">
+              <span className="font-semibold text-foreground truncate">{p.name}</span>
+              <span className="shrink-0 font-mono">
+                <b className="text-emerald-300">{p.units}</b> u · {formatCurrency(p.amount)}
+              </span>
+            </div>
+          ))}
         </div>
       )}
 
@@ -802,6 +851,15 @@ export default function SalesHistoryPage() {
               >
                 <Eye className="w-4 h-4 text-blue-400" />
                 <span>Vista Previa</span>
+              </Button>
+              <Button
+                variant="outline"
+                className="flex-1 gap-1.5"
+                onClick={() => handleOpenRemito(selectedSale)}
+                title="Remito de entrega: sin precios, con firma de quien recibe"
+              >
+                <Truck className="w-4 h-4 text-emerald-400" />
+                <span>Remito</span>
               </Button>
               <Button
                 className="flex-1 gap-1.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white shadow-md shadow-blue-900/30"

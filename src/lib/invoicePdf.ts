@@ -64,6 +64,11 @@ export interface InvoicePDFData {
   paymentMethod: string
   installments?: number
 
+  /** 'remito': documento de entrega sin precios ni totales, con espacio para la firma de quien recibe. */
+  documentKind?: 'remito'
+  /** Referencia que se imprime en el remito (ej. número de venta). */
+  remitoRef?: string
+
   /** Mensaje configurable que se imprime al pie (Configuración → ticket). */
   receiptFooter?: string | null
 
@@ -136,7 +141,8 @@ export function generateInvoicePDF(data: InvoicePDFData, mode: PrintMode = 'colo
   const letter = getInvoiceLetter(data.invoiceType)
   const color = resolveAccent(data.primaryColor || getInvoiceColor(data.invoiceType), mode)
   // Venta sin factura AFIP: mismo diseño pero como recibo no fiscal.
-  const isReceipt = !data.cae && (data.invoiceType === 'ticket' || !letter || letter === 'TICKET')
+  const isRemito = data.documentKind === 'remito'
+  const isReceipt = !isRemito && !data.cae && (data.invoiceType === 'ticket' || !letter || letter === 'TICKET')
   const isFacturaA = data.invoiceType === 'A'
   const fullNumber = `${pad(data.puntoVenta, 5)}-${pad(data.invoiceNumber, 8)}`
 
@@ -158,7 +164,15 @@ export function generateInvoicePDF(data: InvoicePDFData, mode: PrintMode = 'colo
   // Código AFIP del tipo de comprobante, para que la letra no quede ambigua.
   const cbteCode = ({ A: '01', B: '06', C: '11' } as Record<string, string>)[letter] || ''
 
-  const itemsRows = data.items.map((item) => `
+  const itemsRows = isRemito ? data.items.map((item) => `
+    <tr>
+      <td class="desc">
+        <span class="item-name">${item.product.name}</span>
+        ${item.product.brand ? `<span class="item-brand">${item.product.brand}</span>` : ''}
+      </td>
+      <td class="num">${item.quantity}</td>
+    </tr>
+  `).join('') : data.items.map((item) => `
     <tr>
       <td class="desc">
         <span class="item-name">${item.product.name}</span>
@@ -174,7 +188,7 @@ export function generateInvoicePDF(data: InvoicePDFData, mode: PrintMode = 'colo
 <html lang="es">
 <head>
   <meta charset="UTF-8">
-  <title>${isReceipt ? 'Recibo' : `Factura ${letter} ${fullNumber}`}</title>
+  <title>${isRemito ? 'Remito' : isReceipt ? 'Recibo' : `Factura ${letter} ${fullNumber}`}</title>
   <style>${documentStyles(color, mode)}</style>
 </head>
 <body>
@@ -197,13 +211,13 @@ ${emitterBlock({
     logoUrl: data.logoUrl,
   })}
       <div class="doc-block">
-        ${isReceipt ? '' : `<div class="letter-badge">
+        ${isReceipt || isRemito ? '' : `<div class="letter-badge">
           <span class="letter">${letter}</span>
           ${cbteCode ? `<span class="code">COD. ${cbteCode}</span>` : ''}
         </div>`}
-        <p class="doc-title">${isReceipt ? 'RECIBO' : `FACTURA ${letter}`}</p>
-        <p class="doc-kind">${isReceipt ? 'Documento no fiscal' : 'Comprobante autorizado'}</p>
-        ${isReceipt ? '' : `<p class="doc-number">Nº ${fullNumber}</p>`}
+        <p class="doc-title">${isRemito ? 'REMITO' : isReceipt ? 'RECIBO' : `FACTURA ${letter}`}</p>
+        <p class="doc-kind">${isRemito ? 'Documento no válido como factura' : isReceipt ? 'Documento no fiscal' : 'Comprobante autorizado'}</p>
+        ${isRemito ? (data.remitoRef ? `<p class="doc-number">Ref. ${data.remitoRef}</p>` : '') : isReceipt ? '' : `<p class="doc-number">Nº ${fullNumber}</p>`}
         <p class="doc-meta">Fecha: <strong>${dateStr}</strong></p>
       </div>
     </div>
@@ -215,7 +229,7 @@ ${emitterBlock({
         ${hasDoc ? `<p class="field"><span>${getDocLabel(data.customerDocTipo)}:</span> ${formatDocNumber(data.customerDocNro, data.customerDocTipo)}</p>` : ''}
         ${data.customerIvaCondition ? `<p class="field"><span>Cond. IVA:</span> ${getIvaLabel(data.customerIvaCondition)}</p>` : ''}
         ${data.customerAddress ? `<p class="field"><span>Domicilio:</span> ${data.customerAddress}</p>` : ''}
-        ${paymentLabel ? `<p class="field"><span>Forma de pago:</span> ${paymentLabel}</p>` : ''}
+        ${paymentLabel && !isRemito ? `<p class="field"><span>Forma de pago:</span> ${paymentLabel}</p>` : ''}
       </div>
     </div>
 
@@ -224,8 +238,8 @@ ${emitterBlock({
         <tr>
           <th>Descripción / Producto</th>
           <th class="num">Cantidad</th>
-          <th class="num">P. Unitario</th>
-          <th class="num">Total</th>
+          ${isRemito ? '' : `<th class="num">P. Unitario</th>
+          <th class="num">Total</th>`}
         </tr>
       </thead>
       <tbody>
@@ -233,7 +247,14 @@ ${emitterBlock({
       </tbody>
     </table>
 
-    <div class="totals">
+    ${isRemito ? `
+    <div style="margin-top:56px;display:flex;gap:48px;">
+      <div style="flex:1;border-top:1px solid #6b7280;padding-top:6px;font-size:11px;color:#4b5563;">Firma y aclaración de quien recibe</div>
+      <div style="flex:1;border-top:1px solid #6b7280;padding-top:6px;font-size:11px;color:#4b5563;">Fecha de recepción</div>
+    </div>
+    <p style="margin-top:14px;font-size:11px;color:#4b5563;">Recibí conforme la mercadería detallada.</p>` : ''}
+
+    ${isRemito ? '' : `<div class="totals">
       <div class="totals-box">
         <div class="row">
           <span class="label">Subtotal</span>
@@ -269,7 +290,7 @@ ${emitterBlock({
           <span class="val">${formatCurrency(data.total)}</span>
         </div>
       </div>
-    </div>
+    </div>`}
 
     ${data.cae ? `
     <div class="callout">
@@ -290,7 +311,7 @@ ${emitterBlock({
     <div class="footer">
       ${data.receiptFooter ? `<p class="message">${data.receiptFooter}</p>` : ''}
       <p>Ante cualquier consulta sobre este comprobante, comuníquese con nosotros${data.businessPhone ? ` al ${data.businessPhone}` : ''}.</p>
-      <p class="legal">${isReceipt
+      <p class="legal">${isRemito ? 'Remito de entrega de mercadería. No es una factura ni un comprobante fiscal.' : isReceipt
         ? 'Este documento no constituye comprobante fiscal. Se entrega como constancia de la operación.'
         : `Comprobante electrónico emitido según RG AFIP ${isFacturaA ? '4291' : '4004'}`}</p>
     </div>

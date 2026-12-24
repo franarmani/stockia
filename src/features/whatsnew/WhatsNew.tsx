@@ -9,6 +9,8 @@ const KEY = 'cajago_whatsnew_seen'
 
 // Novedades de la versión actual. Al publicar una versión nueva, actualizar este texto.
 const NEWS: { title: string; text: string }[] = [
+  { title: 'Remito', text: 'En Historial de ventas, al abrir una venta hay un botón "Remito": documento de entrega sin precios, con espacio para la firma de quien recibe.' },
+  { title: 'Total vendido por producto', text: 'Al buscar un producto en el Historial, ves cuántas unidades y cuánto dinero se vendió de cada uno desde la primera venta registrada (sin contar ventas anuladas).' },
   { title: 'Compras: el stock se carga solo', text: 'Al cargar una compra, los productos suman stock automáticamente. Si un artículo no está en tu catálogo, se crea como producto nuevo con su stock. Después podés ajustar su precio de venta en Productos.' },
   { title: 'Saldar todo', text: 'En Cuentas corrientes hay un botón "Saldar todo" que cierra la deuda completa del cliente de una sola vez.' },
   { title: 'Cuentas corrientes más fáciles', text: 'Nuevo cartel en el Inicio con lo que te deben, y una opción "Cuentas corrientes" en el menú. Muestra a quién cobrarle con botones "Ver cuenta" y "Cobrar". Adentro hay una guía de cómo funciona, y "Cobrar esta compra" te deja registrar pagos parciales.' },
