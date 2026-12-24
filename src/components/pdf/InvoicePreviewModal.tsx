@@ -55,7 +55,9 @@ export default function InvoicePreviewModal({
   const ptoVta = String(invoiceData.puntoVenta || 1).padStart(5, '0')
   const nro = String(invoiceData.invoiceNumber || 1).padStart(8, '0')
   const invoiceFullNumber = `${ptoVta}-${nro}`
-  const modalTitle = title || `Vista Previa · Factura ${letter} ${invoiceFullNumber}`
+  const modalTitle = title || (invoiceData.documentKind === 'remito'
+    ? `Vista Previa · Remito ${invoiceData.remitoRef || ''}`.trim()
+    : `Vista Previa · Factura ${letter} ${invoiceFullNumber}`)
 
   const handlePrint = () => {
     if (!iframeRef.current?.contentWindow) {
