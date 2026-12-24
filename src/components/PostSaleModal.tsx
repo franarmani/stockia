@@ -3,7 +3,7 @@ import Button from '@/components/ui/Button'
 import { openInvoicePDF, getWhatsAppLink, type InvoicePDFData } from '@/lib/invoicePdf'
 import type { PrintMode } from '@/lib/documentLayout'
 import { formatCurrency } from '@/lib/utils'
-import { Printer, MessageCircle, CheckCircle2, X, Palette } from 'lucide-react'
+import { Printer, MessageCircle, CheckCircle2, X, Palette, Truck } from 'lucide-react'
 import type { CartItem } from '@/types/database'
 
 export interface PostSaleData {
@@ -67,9 +67,10 @@ export default function PostSaleModal({ open, onClose, data }: PostSaleModalProp
   const isInvoice = data.receiptType !== 'ticket'
   const docLabel = isInvoice ? `Factura ${data.receiptType}` : 'Recibo'
 
-  function handleDownloadPDF(mode: PrintMode = 'bw') {
+  function handleDownloadPDF(mode: PrintMode = 'bw', remito = false) {
     if (!data) return
     const pdfData: InvoicePDFData = {
+      ...(remito ? { documentKind: 'remito' as const } : {}),
       businessName: data.businessName,
       businessCuit: data.businessCuit,
       businessAddress: data.businessAddress,
@@ -212,6 +213,19 @@ export default function PostSaleModal({ open, onClose, data }: PostSaleModalProp
               <div>
                 <p className="text-sm font-semibold text-foreground">Imprimir A4 · Color</p>
                 <p className="text-xs text-muted-foreground">Con los colores de tu marca</p>
+              </div>
+            </button>
+
+            <button
+              onClick={() => handleDownloadPDF('bw', true)}
+              className="w-full flex items-center gap-3 p-3 rounded-xl border border-white/10 hover:border-amber-300 hover:bg-amber-500/10 transition-colors text-left group"
+            >
+              <div className="w-9 h-9 rounded-md bg-amber-500/10 group-hover:bg-amber-500/15 flex items-center justify-center shrink-0 transition-colors">
+                <Truck className="w-5 h-5 text-amber-600 transition" />
+              </div>
+              <div>
+                <p className="text-sm font-semibold text-foreground">Imprimir Remito</p>
+                <p className="text-xs text-muted-foreground">Entrega sin precios, con firma</p>
               </div>
             </button>
 
